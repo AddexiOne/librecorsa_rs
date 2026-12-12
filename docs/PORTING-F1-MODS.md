@@ -2,7 +2,7 @@
 
 Qiddiya Speed Park in LibreCorsa comes from an F1 25 track mod (circuit by Maxim555, scenery by Zhenix, hosted with permission). F1 25 track mods ship as `.erp` archives. `scripts/tracks/extract_erp_track.py` unpacks an `.erp` archive into a raw `.glb` and settings `.json`, which `scripts/tracks/build_blender_track.py` builds into a playable circuit using the standard pipeline ([Porting circuits](PORTING-TRACKS.md)).
 
-The extractor was written for Qiddiya, so porting another F1 25 mod requires updating the material and texture classification tables at the top of the script.
+The extractor includes built-in defaults for Qiddiya (`--track qiddiya`) and neutral defaults for other tracks; porting another F1 25 mod can be configured via a `--profile` JSON file without editing the script.
 
 ## Personal use only
 
@@ -40,6 +40,7 @@ uv run --python 3.14 --no-project --with-requirements scripts/tracks/requirement
 
 | Option | Default | Description |
 | :-- | :-- | :-- |
+| `--profile` | None | Optional JSON profile overriding surface tables, pit stems, spline keys, material prefix, and venue metadata |
 | `--max-road-tex` | `1024` | Max texture dimension (px) for road, kerbs, and key driving surfaces |
 | `--max-scenery-tex` | `512` | Max texture dimension (px) for scenery textures |
 | `--foliage-dist` | `18` | Excludes palm/foliage meshes farther than this distance (m) from the track |
@@ -65,13 +66,15 @@ Every geometry and lighting issue in [Common issues and fixes](PORTING-TRACKS.md
 
 ## Adapting the extractor to another mod
 
-All Qiddiya-specific rules live in configuration tables at the top of `scripts/tracks/extract_erp_track.py`:
+Built-in Qiddiya-specific tables and venue metadata at the top of `scripts/tracks/extract_erp_track.py` are applied only when `--track qiddiya`. For any other `--track`, the extractor uses neutral defaults and accepts a `--profile path/to/profile.json` file to configure track-specific rules:
 
-- **Surface classification** (`ROAD_KEYS`, `RUNOFF_KEYS`, `KERB_KEYS`, `GRASS_KEYS`, `GRAVEL_KEYS`, `WALL_OR_RUNOFF_KEYS`): Substrings matched against texture names. Ensure road textures span the entire lap and exclude run-off textures from `ROAD_KEYS` so track widths remain accurate.
-- **Painted lines and kerbs** (`LINE_KEYS`): Preserves lines as dedicated, unsimplified meshes (preventing wedge artefacts) and applies `depthOffset` so paint and kerbs render cleanly over asphalt.
-- **Night illumination** (`EMISSIVE_RULES`): Sets which textures emit light and their daytime vs. nighttime intensity.
-- **Buildings and towers** (`TOWER_SKIN_KEYS`): Bakes translucent architectural facades solid with illuminated nighttime windows.
-- **Starting grid** (`GRID_BOX_KEYS`): Identifies painted grid-box geometry used to align spawn positions.
-- **Branding removal** (`BRAND_REPLACE_COLORS`): Replaces textures showing real sponsors, people, or recognisable places with flat colours. Inspect every extracted texture manually, as logos often use generic filenames.
-- **Performance pruning** (`HEAVY_FOLIAGE_KEYS`, `HEAVY_FENCE_KEYS`, `MICRO_DETAIL_SCENERY_KEYS`): Marks dense scenery meshes to drop or thin out for mobile GPUs.
-- **Circuit metadata and build settings:** Name, country, credits, and builder flags near the end of `main()`.
+- **`mat_prefix`**: Default material prefix for track-owned meshes (overridden by `--mat-prefix` on the CLI; must be non-empty to preserve the mod-only archive filter).
+- **`splines`** (`main`, `pit`): Spline names inside `ai/<id>_ai_track.trackspacespline` (defaults to `"maintrack"` and `"pit_1"`; set `"pit": null` or omit it if the mod has no pit spline).
+- **`surfaces`** (`road`, `runoff`, `kerb`, `grass`, `gravel`, `wall_or_runoff`, `pit_lane`): Substrings matched against texture names. Ensure road textures span the entire lap and exclude run-off textures from `road` so track widths remain accurate. `pit_lane` identifies run-off textures split into `PitLane` near the pit spline.
+- **`line_keys`**: Painted lines preserved as dedicated, unsimplified meshes with `depthOffset`.
+- **`emissive_rules`**: List of `[substring, dayGain, nightGain]` entries for lit textures.
+- **`tower_skin_keys`**: Translucent architectural facades baked solid with illuminated nighttime windows.
+- **`grid_box_keys`**: Painted grid-box geometry used to align spawn positions.
+- **`brand_replace_colors`**: List of `[substring, [r, g, b]]` entries replacing sponsor/third-party textures with flat colours. Inspect every extracted texture manually, as logos often use generic filenames.
+- **`heavy_foliage_keys`, `heavy_fence_keys`, `micro_detail_scenery_keys`**: Marks dense scenery meshes to drop or thin out for mobile GPUs.
+- **`settings`**: Venue metadata (`name`, `layout`, `country`, `city`, `baseAltitudeM`, `pitboxes`, `description`, `credit`) and `build_blender_track.py` builder flags.

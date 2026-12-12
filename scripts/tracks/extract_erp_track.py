@@ -11,18 +11,25 @@ Usage:
 """
 import argparse
 import collections
+import copy
 import io
 import json
 import os
 import re
 import struct
 import subprocess
-from compression import zstd
+try:
+    from compression import zstd
+except ImportError:
+    zstd = None
 
 import numpy as np
 from PIL import Image
 from scipy.spatial import cKDTree
-import texture2ddecoder
+try:
+    import texture2ddecoder
+except ImportError:
+    texture2ddecoder = None
 
 # Ego Engine GfxSurfaceRes format codes -> decoder name
 EGO_TEX_DECODERS = {
@@ -132,9 +139,164 @@ BRAND_REPLACE_COLORS: list[tuple[str, tuple[float, float, float]]] = [
 ]
 
 
-def match_brand_replacement(tex_name: str):
+PIT_LANE_KEYS = ("v12s_roaddark_d",)
+
+QIDDIYA_DEFAULT_CREDIT = {
+    "title": "Qiddiya Speed Park",
+    "author": "Maxim555 (circuit) & Zhenix (scenery)",
+    "authorUrl": "https://www.overtake.gg/members/maxim555king.1524527/",
+    "url": "https://www.overtake.gg/members/maxim555king.1524527/",
+    "short": None,
+    "license": "Used with permission",
+    "licenseUrl": "https://www.overtake.gg/members/maxim555king.1524527/",
+    "note": "Circuit by Maxim555, scenery by Zhenix (Quaresma) from his F1 25 version. Both used with permission.",
+}
+
+QIDDIYA_DEFAULT_SETTINGS = {
+    "name": "Qiddiya Speed Park",
+    "layout": "Grand Prix layout",
+    "country": "Saudi Arabia",
+    "city": "Qiddiya, Riyadh",
+    "baseAltitudeM": 650,
+    "pitboxes": 22,
+    # The Blade's crest is sharp at its outer edge: a smoother profile (crest radius 150 m) cut it by up to half a metre
+    # and the cars drove under the drawn road
+    "crestMinRadiusM": 20,
+    "profileSmoothSamples": 0.6,
+    # T19, T13-T15 and the Blade bank quickly: the road surface is cut finer there (build_track.subdivide_twisted_road)
+    "roadTwistM": 0.005,
+    # T13 (the hairpin) and T19 (banked 10 degrees) are tight and curve vertically: built from 5 m rows on straight
+    # chords, the collider broke its slope at every row and sagged off the road height the wheels read, and the cars
+    # jumped (build_track.upsample_rows). Two rows a sample: T19's bounce 0.77 -> 0.10 g rms on an autopilot lap
+    # (four: 0.05, but 4 MB more of uncompressed collider in the GLB)
+    "colliderRowsPerSample": 2,
+    "turns_override": [[740, "The Blade"]],
+    "description": "High-speed desert circuit featuring the 55 m elevated Turn 1 Blade hairpin and neon tunnel sections.",
+    "credit": QIDDIYA_DEFAULT_CREDIT,
+    # A night race: sessions start at night until the player picks a time of day (track-registry.ts)
+    "defaultTimeOfDay": "night",
+    # Floodlights and tunnel light at night (scripts/tracks/night_lighting.py places them, build_blender_track.py
+    # writes them into the track data, src/lib/render/venue-night-lighting.ts draws them)
+    "nightLighting": {
+        "lampSpacingM": 46,
+        "lampHeightM": 13,
+        "tunnelColors": ["#39d8ff", "#8f63ff"],
+    },
+}
+
+
+def default_profile(track_id: str) -> dict:
+    """Return built-in Qiddiya profile for 'qiddiya', or neutral defaults for any other track."""
+    if track_id == "qiddiya":
+        return {
+            "mat_prefix": "qdy_mat_",
+            "splines": {"main": "maintrack", "pit": "pit_1"},
+            "surfaces": {
+                "road": ROAD_KEYS,
+                "runoff": RUNOFF_KEYS,
+                "kerb": KERB_KEYS,
+                "grass": GRASS_KEYS,
+                "gravel": GRAVEL_KEYS,
+                "wall_or_runoff": WALL_OR_RUNOFF_KEYS,
+                "pit_lane": PIT_LANE_KEYS,
+            },
+            "emissive_rules": list(EMISSIVE_RULES),
+            "tower_skin_keys": TOWER_SKIN_KEYS,
+            "grid_box_keys": GRID_BOX_KEYS,
+            "line_keys": LINE_KEYS,
+            "heavy_foliage_keys": HEAVY_FOLIAGE_KEYS,
+            "heavy_fence_keys": HEAVY_FENCE_KEYS,
+            "micro_detail_scenery_keys": MICRO_DETAIL_SCENERY_KEYS,
+            "brand_replace_colors": list(BRAND_REPLACE_COLORS),
+            "settings": copy.deepcopy(QIDDIYA_DEFAULT_SETTINGS),
+        }
+    title = track_id.replace("_", " ").replace("-", " ").title()
+    return {
+        "mat_prefix": f"{track_id}_mat_",
+        "splines": {"main": "maintrack", "pit": "pit_1"},
+        "surfaces": {
+            "road": (),
+            "runoff": (),
+            "kerb": (),
+            "grass": (),
+            "gravel": (),
+            "wall_or_runoff": (),
+            "pit_lane": (),
+        },
+        "emissive_rules": [],
+        "tower_skin_keys": (),
+        "grid_box_keys": (),
+        "line_keys": (),
+        "heavy_foliage_keys": (),
+        "heavy_fence_keys": (),
+        "micro_detail_scenery_keys": (),
+        "brand_replace_colors": [],
+        "settings": {
+            "name": title,
+            "layout": "Circuit",
+            "country": "",
+            "city": "",
+            "baseAltitudeM": 0,
+            "pitboxes": 20,
+            "description": "",
+            "credit": {
+                "title": title,
+                "author": "",
+                "authorUrl": "",
+                "url": "",
+                "short": None,
+                "license": "",
+                "licenseUrl": "",
+                "note": "",
+            },
+        },
+    }
+
+
+def load_profile(track_id: str, profile_path: str | None = None) -> dict:
+    """Load default profile for `track_id` and apply optional JSON overrides from `profile_path`."""
+    prof = default_profile(track_id)
+    if not profile_path:
+        return prof
+    with open(os.path.expanduser(profile_path), encoding="utf-8") as pf:
+        ov = json.load(pf)
+    if not isinstance(ov, dict):
+        raise ValueError("Profile JSON must be an object")
+    if "mat_prefix" in ov and ov["mat_prefix"] is not None:
+        prof["mat_prefix"] = str(ov["mat_prefix"])
+    if isinstance(ov.get("splines"), dict):
+        for k in ("main", "pit"):
+            if k in ov["splines"]:
+                prof["splines"][k] = ov["splines"][k]
+    if isinstance(ov.get("surfaces"), dict):
+        for k in ("road", "runoff", "kerb", "grass", "gravel", "wall_or_runoff", "pit_lane"):
+            if k in ov["surfaces"]:
+                prof["surfaces"][k] = tuple(str(x).lower() for x in ov["surfaces"][k])
+    for key in (
+        "tower_skin_keys", "grid_box_keys", "line_keys",
+        "heavy_foliage_keys", "heavy_fence_keys", "micro_detail_scenery_keys",
+    ):
+        if key in ov:
+            prof[key] = tuple(str(x).lower() for x in ov[key])
+    if "emissive_rules" in ov:
+        prof["emissive_rules"] = [(str(r[0]).lower(), float(r[1]), float(r[2])) for r in ov["emissive_rules"]]
+    if "brand_replace_colors" in ov:
+        prof["brand_replace_colors"] = [
+            (str(r[0]).lower(), (float(r[1][0]), float(r[1][1]), float(r[1][2])))
+            for r in ov["brand_replace_colors"]
+        ]
+    if isinstance(ov.get("settings"), dict):
+        for k, v in ov["settings"].items():
+            if k == "credit" and isinstance(v, dict) and isinstance(prof["settings"].get("credit"), dict):
+                prof["settings"]["credit"].update(v)
+            else:
+                prof["settings"][k] = copy.deepcopy(v)
+    return prof
+
+
+def match_brand_replacement(tex_name: str, brand_replace_colors=BRAND_REPLACE_COLORS):
     tl = tex_name.lower()
-    for key, rgb in BRAND_REPLACE_COLORS:
+    for key, rgb in brand_replace_colors:
         if key in tl:
             return rgb
     return None
@@ -168,20 +330,28 @@ def read_frag(f, res_off: int, frag) -> bytes:
     f.seek(res_off + foff)
     raw = f.read(fpacked)
     if fcomp == 0x11:
+        if zstd is None:
+            raise RuntimeError("zstd decompression requires Python 3.14+ (compression.zstd)")
         return zstd.decompress(raw)
     return raw
 
 
 def decode_surface_pil(f, res_off: int, frags):
     if len(frags) < 2:
+        print(f"  [warn] unsupported texture surface (frags={len(frags)})")
         return None
     d0 = read_frag(f, res_off, frags[0])
     if len(d0) < 28:
+        print(f"  [warn] unsupported texture surface (header={len(d0)} bytes)")
         return None
     vals = struct.unpack_from("<7I", d0, 0)
     fmt, w, h = vals[2], vals[3], vals[4]
     dec = EGO_TEX_DECODERS.get(fmt)
     if not dec or w <= 0 or h <= 0 or w > 8192 or h > 8192:
+        print(f"  [warn] unsupported texture surface ({w}x{h} fmt={fmt})")
+        return None
+    if texture2ddecoder is None:
+        print(f"  [warn] texture2ddecoder not installed; skipping texture ({w}x{h} fmt={fmt})")
         return None
     d1 = read_frag(f, res_off, frags[1])
     try:
@@ -194,6 +364,7 @@ def decode_surface_pil(f, res_off: int, frags):
         elif dec == "bc7":
             rgba = texture2ddecoder.decode_bc7(d1, w, h)
         else:
+            print(f"  [warn] unsupported texture surface ({w}x{h} fmt={fmt})")
             return None
         return Image.frombytes("RGBA", (w, h), rgba, "raw", "BGRA")
     except Exception as exc:
@@ -241,39 +412,53 @@ def parse_splines(ts_bytes: bytes):
     return out
 
 
-def classify_texture(tex_name: str) -> str:
+def classify_texture(tex_name: str, surfaces: dict | None = None) -> str:
     tl = tex_name.lower()
-    if any(k in tl for k in ROAD_KEYS):
+    if surfaces is None:
+        road_keys = ROAD_KEYS
+        runoff_keys = RUNOFF_KEYS
+        kerb_keys = KERB_KEYS
+        grass_keys = GRASS_KEYS
+        gravel_keys = GRAVEL_KEYS
+        wall_keys = WALL_OR_RUNOFF_KEYS
+    else:
+        road_keys = surfaces.get("road", ())
+        runoff_keys = surfaces.get("runoff", ())
+        kerb_keys = surfaces.get("kerb", ())
+        grass_keys = surfaces.get("grass", ())
+        gravel_keys = surfaces.get("gravel", ())
+        wall_keys = surfaces.get("wall_or_runoff", ())
+    if any(k in tl for k in road_keys):
         return "Road"
-    if any(k in tl for k in RUNOFF_KEYS):
+    if any(k in tl for k in runoff_keys):
         return "Runoff"
-    if any(k in tl for k in KERB_KEYS):
+    if any(k in tl for k in kerb_keys):
         return "Kerb"
-    if any(k in tl for k in GRASS_KEYS):
+    if any(k in tl for k in grass_keys):
         return "Grass"
-    if any(k in tl for k in GRAVEL_KEYS):
+    if any(k in tl for k in gravel_keys):
         return "Gravel"
-    if any(k in tl for k in WALL_OR_RUNOFF_KEYS):
+    if any(k in tl for k in wall_keys):
         return "WallOrRunoff"
     return "Scenery"
 
 
-def emissive_gains(tex_name: str):
+def emissive_gains(tex_name: str, emissive_rules=EMISSIVE_RULES):
     """(day, night) emissive strength of a light-source texture, or None"""
     tl = tex_name.lower()
-    for key, day, night in EMISSIVE_RULES:
+    for key, day, night in emissive_rules:
         if key in tl:
             return (day, night)
     return None
 
 
-def is_line_texture(tex_name: str) -> bool:
+def is_line_texture(tex_name: str, line_keys=LINE_KEYS) -> bool:
     tl = tex_name.lower()
-    return any(k in tl for k in LINE_KEYS)
+    return any(k in tl for k in line_keys)
 
 
-def is_neon_texture(tex_name: str) -> bool:
-    return emissive_gains(tex_name) is not None
+def is_neon_texture(tex_name: str, emissive_rules=EMISSIVE_RULES) -> bool:
+    return emissive_gains(tex_name, emissive_rules=emissive_rules) is not None
 
 
 def painted_grid_boxes(pos: np.ndarray, ind: np.ndarray) -> list:
@@ -330,6 +515,7 @@ def build_glb(
     main_spline: np.ndarray,
     pit_spline: np.ndarray | None,
     out_path: str,
+    line_keys=LINE_KEYS,
 ):
     """Write an uncompressed glTF 2.0 (.glb) with merged meshes, PBR materials, and track helper nodes."""
     bin_chunks = bytearray()
@@ -413,7 +599,7 @@ def build_glb(
             mat["doubleSided"] = True
         if meta.get("double_sided"):
             mat["doubleSided"] = True
-        if meta.get("role") == "Kerb" or is_line_texture(tex_key):
+        if meta.get("role") == "Kerb" or is_line_texture(tex_key, line_keys=line_keys):
             mat["extras"] = {"depthOffset": PAINT_DEPTH_OFFSET}
         if is_neon:
             if flat_rgb is not None:
@@ -662,11 +848,12 @@ def run_meshopt_simplify(glb_path: str):
 
 def main():
     ap = argparse.ArgumentParser(description=__doc__.strip().split("\n")[0])
-    ap.add_argument("--erp", required=True, help="Path to qiddiya.erp")
+    ap.add_argument("--erp", required=True, help="Path to track .erp archive")
     ap.add_argument("--out-glb", required=True, help="Output uncompressed GLB for build_blender_track.py")
     ap.add_argument("--out-settings", required=True, help="Output settings JSON for build_blender_track.py")
     ap.add_argument("--track", default="qiddiya", help="Track code inside the ERP archive (default: qiddiya)")
-    ap.add_argument("--mat-prefix", default="qdy_mat_", help="Material name prefix for track-owned meshes")
+    ap.add_argument("--mat-prefix", default=None, help="Material name prefix for track-owned meshes (default: profile mat_prefix, or qdy_mat_ for qiddiya)")
+    ap.add_argument("--profile", default=None, help="Optional JSON profile overriding surface tables, pit stems, spline keys, and venue metadata")
     ap.add_argument("--max-road-tex", type=int, default=1024, help="Max texture dimension for road/kerb/key surfaces")
     ap.add_argument("--max-scenery-tex", type=int, default=512, help="Max texture dimension for scenery")
     ap.add_argument("--foliage-dist", type=float, default=18.0, help="Drop high-poly palm meshes farther than this (m)")
@@ -675,6 +862,23 @@ def main():
     ap.add_argument("--skip-fence02", action=argparse.BooleanOptionalAction, default=True, help="Skip 818k-tri fence02 geometry (keep fence03)")
     ap.add_argument("--simplify", action=argparse.BooleanOptionalAction, default=True, help="Run UV/normal-safe meshoptimizer QEM simplify on non-road meshes")
     args = ap.parse_args()
+
+    profile = load_profile(args.track, args.profile)
+    mat_prefix = args.mat_prefix if args.mat_prefix is not None else profile["mat_prefix"]
+    if not mat_prefix:
+        raise SystemExit("--mat-prefix must be non-empty to preserve the mod-only archive filter")
+    surfaces = profile["surfaces"]
+    pit_lane_keys = surfaces.get("pit_lane", ())
+    emissive_rules = profile["emissive_rules"]
+    tower_skin_keys = profile["tower_skin_keys"]
+    grid_box_keys = profile["grid_box_keys"]
+    line_keys = profile["line_keys"]
+    heavy_foliage_keys = profile["heavy_foliage_keys"]
+    heavy_fence_keys = profile["heavy_fence_keys"]
+    micro_detail_scenery_keys = profile["micro_detail_scenery_keys"]
+    brand_replace_colors = profile["brand_replace_colors"]
+    main_spline_key = profile["splines"].get("main") or "maintrack"
+    pit_spline_key = profile["splines"].get("pit")
 
     erp_path = os.path.expanduser(args.erp)
     track_tag = f"tracks/{args.track}/"
@@ -685,17 +889,26 @@ def main():
     with open(erp_path, "rb") as f:
         # 1. Splines
         ts_id = f"eaid://environment_package/{track_tag}ai/{args.track}_ai_track.trackspacespline"
+        if ts_id not in idx:
+            raise SystemExit(f"Spline resource not found in ERP: {ts_id}")
         splines = parse_splines(read_frag(f, res_off, idx[ts_id][1][0]))
-        main_spline = splines["maintrack"]
-        pit_spline = splines.get("pit_1")
-        print(f"  maintrack: {len(main_spline)} knots, pit_1: {len(pit_spline) if pit_spline is not None else 0} knots")
+        if main_spline_key not in splines:
+            raise SystemExit(
+                f"Main spline {main_spline_key!r} not found in {ts_id} (available: {sorted(splines)})"
+            )
+        main_spline = splines[main_spline_key]
+        pit_spline = splines.get(pit_spline_key) if pit_spline_key else None
+        print(
+            f"  {main_spline_key}: {len(main_spline)} knots, "
+            f"{pit_spline_key or 'pit'}: {len(pit_spline) if pit_spline is not None else 0} knots"
+        )
         spline_tree = cKDTree(main_spline[:, [0, 2]])
         pit_tree = cKDTree(pit_spline[:, [0, 2]]) if pit_spline is not None and len(pit_spline) > 0 else None
 
         # 2. Map track-owned materials -> (shader, diffuse_uri, diffuse_name)
         mat_info = {}
         for rid, (rt, frags) in idx.items():
-            if rt == "GfxMaterialRes" and args.mat_prefix in rid:
+            if rt == "GfxMaterialRes" and mat_prefix in rid:
                 d = read_frag(f, res_off, frags[0])
                 eaids = [e.decode("utf-8", "replace") for e in re.findall(rb"eaid://[^\x00]+", d)]
                 shader = eaids[0].split("/")[-1] if eaids else ""
@@ -703,7 +916,7 @@ def main():
                 diff_uri = tex_uris[0] if tex_uris else ""
                 diff_name = diff_uri.split("/")[-1] if diff_uri else "untextured"
                 mat_info[rid.split("/")[-1]] = (shader, diff_uri, diff_name)
-        print(f"  {len(mat_info)} {args.mat_prefix}* materials parsed")
+        print(f"  {len(mat_info)} {mat_prefix}* materials parsed")
 
         # 3. Pre-decode all referenced track-owned diffuse textures so we can detect flat solid colours
         #    and collapse 100+ flat-colour Scenery materials into 2 vertex-coloured draw calls!
@@ -718,13 +931,13 @@ def main():
                 continue
             d = read_frag(f, res_off, frags[0])
             mats = [m.decode().split("/")[-1] for m in re.findall(rb"eaid://[^\x00]+\.material", d)]
-            if not mats or not mats[0].startswith(args.mat_prefix):
+            if not mats or not mats[0].startswith(mat_prefix):
                 continue
 
             shader, diff_uri, diff_name = mat_info.get(mats[0], ("", "", "untextured"))
             dl = diff_name.lower()
 
-            if args.skip_fence02 and any(k in dl for k in HEAVY_FENCE_KEYS):
+            if args.skip_fence02 and any(k in dl for k in heavy_fence_keys):
                 skipped_fence += 1
                 continue
 
@@ -742,9 +955,9 @@ def main():
             if nv == 0:
                 continue
 
-            role = classify_texture(diff_name)
-            brand_rgb = match_brand_replacement(diff_name)
-            is_heavy_foliage = any(k in dl for k in HEAVY_FOLIAGE_KEYS)
+            role = classify_texture(diff_name, surfaces=surfaces)
+            brand_rgb = match_brand_replacement(diff_name, brand_replace_colors=brand_replace_colors)
+            is_heavy_foliage = any(k in dl for k in heavy_foliage_keys)
 
             sample_pts = pos[::max(1, nv // 16), [0, 2]]
             min_dist = float(spline_tree.query(sample_pts)[0].min())
@@ -770,7 +983,7 @@ def main():
             ind = ind[: n_tri * 3]
             if ind.max() >= nv:
                 continue
-            if any(k in dl for k in GRID_BOX_KEYS):
+            if any(k in dl for k in grid_box_keys):
                 grid_boxes += painted_grid_boxes(pos, ind)
 
             if vb1_k in idx:
@@ -786,13 +999,13 @@ def main():
             else:
                 uv = np.zeros((nv, 2), dtype=np.float32)
 
-            is_tower = any(k in dl for k in TOWER_SKIN_KEYS)
+            is_tower = any(k in dl for k in tower_skin_keys)
             is_mask = ("mask" in shader.lower() or "alpha" in shader.lower()) and not is_tower
-            gains = (0.0, TOWER_WINDOWS_NIGHT) if is_tower else emissive_gains(diff_name)
+            gains = (0.0, TOWER_WINDOWS_NIGHT) if is_tower else emissive_gains(diff_name, emissive_rules=emissive_rules)
 
             # Drop invisible micro-sliver triangles on ultra-dense architectural slat/LED & flat-neon chunks
             # (preserves all larger faces, UVs and hard normals untouched — zero texture smearing).
-            if role == "Scenery" and any(k in dl for k in MICRO_DETAIL_SCENERY_KEYS):
+            if role == "Scenery" and any(k in dl for k in micro_detail_scenery_keys):
                 tris = ind.reshape(-1, 3)
                 areas = 0.5 * np.linalg.norm(
                     np.cross(pos[tris[:, 1]] - pos[tris[:, 0]], pos[tris[:, 2]] - pos[tris[:, 0]]), axis=1
@@ -830,7 +1043,7 @@ def main():
 
         tex_blobs = {}
         flat_vcol_rgb = {}  # tex_key -> linear RGB for Scenery vertex-colour merging
-        decoded = collapsed_flat = collapsed_tiny = 0
+        decoded = collapsed_flat = collapsed_tiny = skipped_unsupported = 0
 
         for tex_key, img_uri in tex_uris_needed.items():
             if track_tag not in img_uri or img_uri not in idx:
@@ -838,6 +1051,7 @@ def main():
             meta = tex_meta[tex_key]
             im = decode_surface_pil(f, res_off, idx[img_uri][1])
             if im is None:
+                skipped_unsupported += 1
                 continue
             if meta.get("tower"):
                 base, glow = bake_tower_skin(im, seed=len(tex_blobs))
@@ -850,14 +1064,14 @@ def main():
             max_std = float(rgb_arr.std(axis=(0, 1)).max())
             mean_rgb01 = tuple(float(x) / 255.0 for x in rgb_arr.mean(axis=(0, 1)))
 
-            if meta["role"] == "Scenery" and not meta["alpha_mask"] and max_std < 12.0 and not is_line_texture(tex_key):
+            if meta["role"] == "Scenery" and not meta["alpha_mask"] and max_std < 12.0 and not is_line_texture(tex_key, line_keys=line_keys):
                 flat_vcol_rgb[tex_key] = srgb_to_linear_rgb(mean_rgb01)
                 collapsed_flat += 1
                 continue
             # A light source with a picture on it (the tunnels' banners, the screens) keeps it however few triangles
             # it has: its mean colour would be a dark smear
             if (meta["role"] == "Scenery" and not meta["alpha_mask"] and meta["gains"] is None
-                    and scenery_tex_tris[tex_key] < args.tiny_scenery_min_tris and not is_line_texture(tex_key)):
+                    and scenery_tex_tris[tex_key] < args.tiny_scenery_min_tris and not is_line_texture(tex_key, line_keys=line_keys)):
                 flat_vcol_rgb[tex_key] = srgb_to_linear_rgb(mean_rgb01)
                 collapsed_tiny += 1
                 continue
@@ -871,7 +1085,8 @@ def main():
             if meta.get("flat_rgb") is not None and meta["role"] == "Scenery":
                 flat_vcol_rgb[tex_key] = srgb_to_linear_rgb(meta["flat_rgb"])
 
-        print(f"  textures: {decoded} kept, {collapsed_flat} flat-colour merged, {collapsed_tiny} tiny scenery merged")
+        print(f"  textures: {decoded} kept, {collapsed_flat} flat-colour merged, "
+              f"{collapsed_tiny} tiny scenery merged, {skipped_unsupported} unsupported skipped")
 
     # 5. Partition raw meshes into final surface groups
     groups = collections.defaultdict(list)
@@ -913,7 +1128,7 @@ def main():
             if len(other_tris):
                 groups[("Scenery", tex_key)].append((pos, nrm, uv, other_tris.reshape(-1)))
             if len(up_tris):
-                if pit_tree is not None and "v12s_roaddark_d" in dl:
+                if pit_tree is not None and any(k in dl for k in pit_lane_keys):
                     centroids = pos[up_tris].mean(axis=1)
                     pdists, _ = pit_tree.query(centroids[:, [0, 2]])
                     mdists, _ = spline_tree.query(centroids[:, [0, 2]])
@@ -933,7 +1148,8 @@ def main():
 
     # 6. Write uncompressed GLB, then run seam-safe meshoptimizer QEM simplify on non-road meshes
     n_mesh, n_mat, n_img, byte_len = build_glb(
-        groups, flat_vcol_groups, flat_gains, tex_blobs, tex_meta, main_spline, pit_spline, args.out_glb
+        groups, flat_vcol_groups, flat_gains, tex_blobs, tex_meta, main_spline, pit_spline, args.out_glb,
+        line_keys=line_keys,
     )
     lit = sorted(k for k, m in tex_meta.items() if m.get("gains") is not None)
     print(f"  {len(lit)} light-source materials ({len(flat_gains)} merged glow meshes: {flat_gains})")
@@ -943,55 +1159,15 @@ def main():
 
     # 7. Write settings JSON for build_blender_track.py
     # The credit the index already has for this circuit wins: a rebuild must not put an older one back
-    credit = {
-        "title": "Qiddiya Speed Park",
-        "author": "Maxim555 (circuit) & Zhenix (scenery)",
-        "authorUrl": "https://www.overtake.gg/members/maxim555king.1524527/",
-        "url": "https://www.overtake.gg/members/maxim555king.1524527/",
-        "short": None,
-        "license": "Used with permission",
-        "licenseUrl": "https://www.overtake.gg/members/maxim555king.1524527/",
-        "note": "Circuit by Maxim555, scenery by Zhenix (Quaresma) from his F1 25 version. Both used with permission.",
-    }
+    settings = copy.deepcopy(profile["settings"])
     index_path = os.path.join(os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__)))),
                               "public", "tracks", "index.json")
     if os.path.exists(index_path):
         with open(index_path, encoding="utf-8") as jf:
             listed = next((e for e in json.load(jf) if e.get("id") == args.track), None)
         if listed and listed.get("credit"):
-            credit = listed["credit"]
-            print(f"  credit from index.json: {credit.get('author')} ({credit.get('license')})")
-    settings = {
-        "name": "Qiddiya Speed Park",
-        "layout": "Grand Prix layout",
-        "country": "Saudi Arabia",
-        "city": "Qiddiya, Riyadh",
-        "baseAltitudeM": 650,
-        "pitboxes": 22,
-        # The Blade's crest is sharp at its outer edge: a smoother profile (crest radius 150 m) cut it by up to half a metre
-        # and the cars drove under the drawn road
-        "crestMinRadiusM": 20,
-        "profileSmoothSamples": 0.6,
-        # T19, T13-T15 and the Blade bank quickly: the road surface is cut finer there (build_track.subdivide_twisted_road)
-        "roadTwistM": 0.005,
-        # T13 (the hairpin) and T19 (banked 10 degrees) are tight and curve vertically: built from 5 m rows on straight
-        # chords, the collider broke its slope at every row and sagged off the road height the wheels read, and the cars
-        # jumped (build_track.upsample_rows). Two rows a sample: T19's bounce 0.77 -> 0.10 g rms on an autopilot lap
-        # (four: 0.05, but 4 MB more of uncompressed collider in the GLB)
-        "colliderRowsPerSample": 2,
-        "turns_override": [[740, "The Blade"]],
-        "description": "High-speed desert circuit featuring the 55 m elevated Turn 1 Blade hairpin and neon tunnel sections.",
-        "credit": credit,
-        # A night race: sessions start at night until the player picks a time of day (track-registry.ts)
-        "defaultTimeOfDay": "night",
-        # Floodlights and tunnel light at night (scripts/tracks/night_lighting.py places them, build_blender_track.py
-        # writes them into the track data, src/lib/render/venue-night-lighting.ts draws them)
-        "nightLighting": {
-            "lampSpacingM": 46,
-            "lampHeightM": 13,
-            "tunnelColors": ["#39d8ff", "#8f63ff"],
-        },
-    }
+            settings["credit"] = listed["credit"]
+            print(f"  credit from index.json: {settings['credit'].get('author')} ({settings['credit'].get('license')})")
     if grid_boxes:
         # The start grid stands on the painted boxes (scripts/tracks/painted_grid.py)
         settings["gridBoxes"] = grid_boxes
