@@ -66,6 +66,8 @@ const TURN_DONE_RAD = 0.6;
 const TURN_CAP_MS = 6;
 /** Not moving / not turned round after this long: the marshals step in (s) */
 const MARSHAL_AFTER_S = 9;
+/** Rejoining below this speed counts as stalled progress for the marshal timer (m/s) */
+const REJOIN_STUCK_MS = 8;
 /** A driver who has just gathered the car up is already reacting: no new startle for this long (s) */
 const RESETTLE_S = 0.4;
 
@@ -206,9 +208,11 @@ export class AiCarControl {
         this.turning = headingErr > WRONG_WAY_RAD || (this.turning && headingErr > TURN_DONE_RAD);
         if (!this.turning) this.turnSteer = 0;
         const wrongWay = this.turning;
-        // Progress: rolling and pointing the right way
-        this.stuckS = speed < 1.5 || wrongWay ? this.stuckS + dt : 0;
-        if (this.stuckS > MARSHAL_AFTER_S) this.needsMarshal = true;
+        // Progress: rolling above crawl pace and pointing the right way
+        this.stuckS = speed < REJOIN_STUCK_MS || wrongWay ? this.stuckS + dt : 0;
+        if (this.stuckS > MARSHAL_AFTER_S || this.timerS > REJOIN_RAMP_S + MARSHAL_AFTER_S) {
+          this.needsMarshal = true;
+        }
         if (wrongWay) {
           // A spin turn, as a driver does it: full lock and the throttle, so a rear-driven car lights its tyres and
           // comes round within its own length (its turning circle is wider than most roads), and a front-driven one

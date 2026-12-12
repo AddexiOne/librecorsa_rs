@@ -3618,7 +3618,7 @@ export class AiOpponentField implements AiRace {
               craft.backOffSide = Math.sign(me.lateralOffsetM - aLatHere);
             }
             craft.passTargetId = null;
-            speedCap = ahead.sim.vxMs + Math.max(-4, (aheadGap - followGap) * 0.5);
+            speedCap = Math.min(speedCap, Math.max(0, ahead.sim.vxMs + Math.max(-4, (aheadGap - followGap) * 0.5)));
           }
           }
         }
