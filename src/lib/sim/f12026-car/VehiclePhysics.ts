@@ -1752,6 +1752,8 @@ export class VehiclePhysics {
   public turboBoostBar = 1.0;
   /** Boost the turbo has spooled to (`TurboData` units: torque ∝ 1 + boost) */
   private turboBoost = 0;
+  /** Independent boost states for additional turbochargers (`EngineData.extraTurbos`) */
+  private readonly extraTurboBoosts: number[];
   /**
    * The turbo's spool lag shapes the ICE torque: on by default when the engine has `turbo` data; the adapter sets it
    * from its car profile
@@ -2202,6 +2204,7 @@ export class VehiclePhysics {
     this.dragAtElements = cfg.aero.wings.some((w) => w.dragY !== undefined);
     this.wingAeroLag = createWingAeroLagState(this.wings.length);
     this.aeroSideParams = resolveAeroSideForceParams(cfg.aero, ch);
+    this.extraTurboBoosts = new Array(cfg.engine.extraTurbos?.length ?? 0).fill(0);
 
     const modes = cfg.performanceModes;
     this.luts = {
@@ -3198,6 +3201,7 @@ export class VehiclePhysics {
     this.engineOmega = this.config.engine.idleRpm * RPM2RADS;
     this.turboBoostBar = 1.0;
     this.turboBoost = 0;
+    this.extraTurboBoosts.fill(0);
     this.electricOnly = false;
     this.pitEvFired = false;
     this.pitEvSteadyS = 0;
@@ -3331,7 +3335,15 @@ export class VehiclePhysics {
       }
       // A rolling start is a car already driving: its turbo spooled for the road rpm, capped by the wastegate setting
       const turbo = this.config.engine.turbo;
-      this.turboBoost = turbo ? Math.min(turbo.maxBoost * clamp(this.turboWastegateScale, 0.4, 1), turboSteadyBoost(turbo, this.rpm)) : 0;
+      const wgScale = clamp(this.turboWastegateScale, 0.4, 1);
+      this.turboBoost = turbo ? Math.min(turbo.maxBoost * wgScale, turboSteadyBoost(turbo, this.rpm)) : 0;
+      const extraTurbos = this.config.engine.extraTurbos;
+      if (extraTurbos) {
+        for (let i = 0; i < extraTurbos.length; i++) {
+          const et = extraTurbos[i];
+          this.extraTurboBoosts[i] = Math.min(et.maxBoost * wgScale, turboSteadyBoost(et, this.rpm));
+        }
+      }
     }
     this.prevVelocity.copy(this.velocity);
     this.rearKinKey.fill(NaN);
@@ -3447,6 +3459,7 @@ export class VehiclePhysics {
     this.rideRear = 0;
     this.bodySpecificForce.set(0, 0, 0);
     this.turboBoost = 0;
+    this.extraTurboBoosts.fill(0);
     this.ffbSum = 0;
     this.ffbSamples = 0;
     this.telemetry.ffbTorqueNorm = 0;
@@ -4241,19 +4254,22 @@ export class VehiclePhysics {
     // With an MGU-H (`ERSData.mguH`), electric turbo assist holds boost on lift and spools the rotor almost instantly
     // whenever the active performance mode deploys (off in CHR / Recharge to maximise ES recovery).
     const turbo = this.config.engine.turbo;
+    const extraTurbos = this.config.engine.extraTurbos;
     if (turbo && this.turbocharged) {
       const mguH = this.config.ers.mguH;
       const mode = this.config.performanceModes[this.performanceMode];
+      const wgScale = clamp(this.turboWastegateScale, 0.4, 1);
+      const plate = Math.max(this.icePlate, this.iceArbPlate);
       // No exhaust while the engine is off: the rotor runs down; wastegate cap scales the max boost ceiling
-      const wgCap = turbo.maxBoost * clamp(this.turboWastegateScale, 0.4, 1);
-      const baseTarget = this.electricOnly ? 0 : Math.min(wgCap, turboBoostAsked(turbo, this.rpm, Math.max(this.icePlate, this.iceArbPlate)));
+      const wgCap = turbo.maxBoost * wgScale;
+      const baseTarget = this.electricOnly ? 0 : Math.min(wgCap, turboBoostAsked(turbo, this.rpm, plate));
       if (mguH && !this.electricDrive && this.ersEnergyJ > 0 && mode.deployFraction > 0) {
         const rpmReady = smoothstep(this.rpm, this.config.engine.idleRpm + 500, 7500);
         const liftFloor = turboSteadyBoost(turbo, this.rpm) * mguH.liftFloorBoostFraction * rpmReady;
         const target = Math.max(baseTarget, liftFloor);
         const tau = target > this.turboBoost ? mguH.spoolUpS : turbo.spoolDownS;
         const deficit = Math.max(0, target - this.turboBoost);
-        this.turboBoost += (target - this.turboBoost) * Math.min(1, dt / tau);
+        this.turboBoost += (target - this.turboBoost) * Math.min(1, dt / Math.max(1e-6, tau));
         if (deficit > 1e-4 && turbo.maxBoost > 0) {
           const motorW = clamp(deficit / turbo.maxBoost, 0, 1) * mguH.motorMaxW;
           const eMotor = Math.min(this.ersEnergyJ, motorW * dt);
@@ -4263,12 +4279,27 @@ export class VehiclePhysics {
       } else {
         // Anti-lag holds the rotor at its floor while the throttle is shut in gear
         const al = turbo.antiLag;
-        const plate = Math.max(this.icePlate, this.iceArbPlate);
         const target = al && !this.electricOnly && this.gear > 0 && this.rpm > al.minRpm && plate < al.belowPlate ? Math.max(baseTarget, al.boost) : baseTarget;
         const tau = target > this.turboBoost ? (turbo.spoolUpS * turbo.spoolRefRpm) / Math.max(this.rpm, this.config.engine.idleRpm) : turbo.spoolDownS;
-        this.turboBoost += (target - this.turboBoost) * Math.min(1, dt / tau);
+        this.turboBoost += (target - this.turboBoost) * Math.min(1, dt / Math.max(1e-6, tau));
       }
-      this.turboBoostBar = 1 + (turbo.displayMaxBoostBar * this.turboBoost) / turbo.maxBoost;
+      if (!Number.isFinite(this.turboBoost)) this.turboBoost = 0;
+      let bar = 1 + (turbo.maxBoost > 0 ? (turbo.displayMaxBoostBar * this.turboBoost) / turbo.maxBoost : 0);
+      if (extraTurbos) {
+        for (let i = 0; i < extraTurbos.length; i++) {
+          const et = extraTurbos[i];
+          const etWgCap = et.maxBoost * wgScale;
+          const etBaseTarget = this.electricOnly ? 0 : Math.min(etWgCap, turboBoostAsked(et, this.rpm, plate));
+          const etAl = et.antiLag;
+          const etTarget = etAl && !this.electricOnly && this.gear > 0 && this.rpm > etAl.minRpm && plate < etAl.belowPlate ? Math.max(etBaseTarget, etAl.boost) : etBaseTarget;
+          const etCur = this.extraTurboBoosts[i];
+          const etTau = etTarget > etCur ? (et.spoolUpS * et.spoolRefRpm) / Math.max(this.rpm, this.config.engine.idleRpm) : et.spoolDownS;
+          const etNext = etCur + (etTarget - etCur) * Math.min(1, dt / Math.max(1e-6, etTau));
+          this.extraTurboBoosts[i] = Number.isFinite(etNext) ? etNext : 0;
+          if (et.maxBoost > 0) bar += (et.displayMaxBoostBar * this.extraTurboBoosts[i]) / et.maxBoost;
+        }
+      }
+      this.turboBoostBar = bar;
     } else {
       this.turboBoostBar = 1;
     }
@@ -5496,12 +5527,46 @@ export class VehiclePhysics {
     // throttle inside the boost law the curve is the full-load torque, so the share is (1 + boost made, up to the boost
     // asked for) / (1 + the full-load boost)
     const turbo = eng.turbo;
+    const extraTurbos = eng.extraTurbos;
     let boostShare = 1;
     // Share of the curve's torque the lag costs
     let lagShare = 0;
     if (turbo && this.turbocharged) {
-      const wgCap = turbo.maxBoost * clamp(this.turboWastegateScale, 0.4, 1);
-      if (turbo.throttleInBoostLaw) {
+      const wgScale = clamp(this.turboWastegateScale, 0.4, 1);
+      const wgCap = turbo.maxBoost * wgScale;
+      if (extraTurbos && extraTurbos.length > 0) {
+        if (turbo.throttleInBoostLaw) {
+          let fullBoost = turboSteadyBoost(turbo, rpm);
+          const asked0 = Math.min(wgCap, turboBoostAsked(turbo, rpm, plate));
+          let askedBoost = asked0;
+          let liveBoost = Math.min(this.turboBoost, asked0);
+          for (let i = 0; i < extraTurbos.length; i++) {
+            const et = extraTurbos[i];
+            fullBoost += turboSteadyBoost(et, rpm);
+            const askedI = Math.min(et.maxBoost * wgScale, turboBoostAsked(et, rpm, plate));
+            askedBoost += askedI;
+            liveBoost += Math.min(this.extraTurboBoosts[i], askedI);
+          }
+          const full = 1 + fullBoost;
+          boostShare = (1 + liveBoost) / full;
+          lagShare = Math.max(0, askedBoost - liveBoost) / full;
+        } else {
+          let fullSteady = turboSteadyBoost(turbo, rpm);
+          const target0 = Math.min(wgCap, fullSteady * plate);
+          let targetBoost = target0;
+          let liveBoost = Math.min(this.turboBoost, target0);
+          for (let i = 0; i < extraTurbos.length; i++) {
+            const et = extraTurbos[i];
+            const steadyI = turboSteadyBoost(et, rpm);
+            fullSteady += steadyI;
+            const targetI = Math.min(et.maxBoost * wgScale, steadyI * plate);
+            targetBoost += targetI;
+            liveBoost += Math.min(this.extraTurboBoosts[i], targetI);
+          }
+          boostShare = Math.min(1, (1 + liveBoost) / (1 + fullSteady * plate));
+          lagShare = Math.max(0, targetBoost - liveBoost) / (1 + fullSteady * plate);
+        }
+      } else if (turbo.throttleInBoostLaw) {
         const full = 1 + turboSteadyBoost(turbo, rpm);
         const asked = Math.min(wgCap, turboBoostAsked(turbo, rpm, plate));
         boostShare = (1 + Math.min(this.turboBoost, asked)) / full;
@@ -5884,7 +5949,15 @@ export class VehiclePhysics {
         const eRoomJ = Math.min(ers.ERS_MAX_CHARGE - this.ersEnergyJ, arbBudgetJ);
         const roomMaxNm = eRoomJ / Math.max(1e-6, ers.harvestEfficiency * h * omegaE);
         const roomHeadroomNm = Math.max(0, roomMaxNm - Math.max(0, -tK));
-        const arbBoostShare = turbo && this.turbocharged ? Math.min(1, (1 + this.turboBoost) / (1 + turboSteadyBoost(turbo, rpm))) : 1;
+        let arbLiveBoost = this.turboBoost;
+        let arbSteadyBoost = turbo ? turboSteadyBoost(turbo, rpm) : 0;
+        if (extraTurbos) {
+          for (let i = 0; i < extraTurbos.length; i++) {
+            arbLiveBoost += this.extraTurboBoosts[i];
+            arbSteadyBoost += turboSteadyBoost(extraTurbos[i], rpm);
+          }
+        }
+        const arbBoostShare = turbo && this.turbocharged ? Math.min(1, (1 + arbLiveBoost) / (1 + arbSteadyBoost)) : 1;
         const tIceCapNm = tCombustionMax * sparkShare * arbBoostShare * this.damagePowerMult;
         const iceHeadroomNm = Math.max(0, tIceCapNm - tIce);
         const tArb = Math.min(mgukHeadroomNm, roomHeadroomNm, iceHeadroomNm) * arbWeight;
@@ -6276,7 +6349,15 @@ export class VehiclePhysics {
       }
       const turbo = eng.turbo;
       if (charge < 1 && acct.heatChargePerS && turbo && turbo.maxBoost > 0 && !(acct.buttonOverride && this.electricDriveButton)) {
-        gainPerS += acct.heatChargePerS * clamp(this.turboBoost / turbo.maxBoost, 0, 1);
+        let liveB = this.turboBoost;
+        let maxB = turbo.maxBoost;
+        if (eng.extraTurbos) {
+          for (let i = 0; i < eng.extraTurbos.length; i++) {
+            liveB += this.extraTurboBoosts[i];
+            maxB += eng.extraTurbos[i].maxBoost;
+          }
+        }
+        gainPerS += acct.heatChargePerS * clamp(liveB / maxB, 0, 1);
       }
       // The engine's charging through the motor at the gearbox
       const engineInW = E_AXLE_CHARGE_EFFICIENCY * edGenNm * Math.abs(this.engineOmega);

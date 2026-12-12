@@ -116,6 +116,7 @@ const OPTIONAL = new Set(['steerRatio', 'fuelLPerS1000Rpm', 'fuelFlowKgS', 'unde
 const OPTIONAL_NESTED = [
   'config.clutch.launchRpm',
   'config.engine.turbo',
+  'config.engine.extraTurbos',
   'config.engine.torqueByGear',
   'config.engine.airDensitySensitivity',
   'config.chassis.fuelTank',
@@ -2592,7 +2593,15 @@ export function acPhysicsValues(mod: ModData, base: CarSimProfile): Mapper {
     m.set('config.engine.turbo.spoolDownS', t.spoolDownS, `${from} LAG_DN`);
     m.set('config.engine.turbo.displayMaxBoostBar', t.displayMaxBoostBar, `${from} DISPLAY_MAX_BOOST`);
     m.quiet('config.engine.turbo.throttleInBoostLaw', true, `${from} (AC's throttle works inside the boost law)`);
-    for (const extra of turbos.slice(1)) m.skip(`engine.ini [${extra.section}]`, 'a second turbo: its full boost is in the power curve, its lag is the first turbo\'s');
+    if (turbos.length > 1) {
+      const extras = turbos.slice(1, 9);
+      m.set(
+        'config.engine.extraTurbos',
+        extras.map((x) => ({ ...x.turbo, throttleInBoostLaw: true })),
+        `engine.ini ${extras.map((x) => `[${x.section}]`).join(', ')}`,
+      );
+      for (const overflow of turbos.slice(9)) m.skip(`engine.ini [${overflow.section}]`, 'beyond the 8 extra turbocharger slots');
+    }
   } else if (ownEngine && baseTurbo) {
     m.set('config.engine.turbo.maxBoost', 0, 'engine.ini (no [TURBO_n]: no boost)');
   }

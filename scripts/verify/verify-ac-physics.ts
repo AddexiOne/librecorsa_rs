@@ -14,6 +14,7 @@ import { join } from 'node:path';
 import { VEHICLE_MODELS } from '../../src/lib/cars/vehicle-models';
 import type { VehicleModelId } from '../../src/types/f1';
 import { modSimProfile } from '../../src/lib/mods/mod-physics';
+import { VehiclePhysics } from '../../src/lib/sim/f12026-car/VehiclePhysics';
 import { acPhysicsPatch, aidValuesFor, chooseBaseModel, chooseCarClass, drivablePhysics, tyrePeakSlips, driveCheck, fallbackBases, launchRpmFor, notCarriedLines, valueAt, type AcCarFacts, type DriveCheck } from '../cars/ac-physics-patch';
 import { isVehicleClassId } from '../../src/lib/cars/vehicle-class';
 import { ABS_LEVEL_PEAK_SHARE } from '../../src/lib/sim/abs-levels';
@@ -264,6 +265,55 @@ async function main(): Promise<void> {
   check('... a rocker progressivity past 20 /m refused (the M1 has none of its own)', plain.profile.config.suspensions.front.rockerProgressivityPerM === 0 && !modSimProfile(VEHICLE_MODELS['bmw-m1-procar'].simProfile!, onM1, 'ac-physics-check').ok);
   check('... a turbo without its lag refused', !edited((p) => (p.config.engine.turbo = { maxBoost: 1 })).ok);
   check('... a rear tyre value the front lacks refused', !edited((p) => { const c = Object.values(p.config.tyreCompounds as Record<string, any>)[0]; c.rearOverride = { modelData: { noSuchTerm: 1 } }; }).ok);
+
+  console.log('\n== Multi-turbo (extraTurbos)');
+  const flatGround: ConstructorParameters<typeof VehiclePhysics>[0]['ground'] = {
+    query(_x, _z, _probeY, out) {
+      out.height = 0;
+      out.nx = 0;
+      out.ny = 1;
+      out.nz = 0;
+      out.grip = 1;
+      out.surface = 'road';
+      return true;
+    },
+  };
+  const twinTurboIni = (t: string) =>
+    `${t}[TURBO_0]\nLAG_UP=0.96\nLAG_DN=0.98\nMAX_BOOST=0.8\nWASTEGATE=0.8\nREFERENCE_RPM=3000\nGAMMA=1.5\nDISPLAY_MAX_BOOST=0.8\n[TURBO_1]\nLAG_UP=0.995\nLAG_DN=0.99\nMAX_BOOST=1.0\nWASTEGATE=1.0\nREFERENCE_RPM=5000\nGAMMA=2.0\nDISPLAY_MAX_BOOST=1.0\n`;
+  const twinTurbo = acPhysicsPatch(variant('twin-turbo', { 'engine.ini': twinTurboIni }), { base: 'bmw-m1-procar' });
+  const ttEng = twinTurbo.profile.config.engine;
+  check(
+    'twin-turbo populates config.engine.extraTurbos with no skip for TURBO_1',
+    !!ttEng.turbo &&
+      Array.isArray(ttEng.extraTurbos) &&
+      ttEng.extraTurbos.length === 1 &&
+      near(ttEng.extraTurbos[0].maxBoost, 1.0, 1e-4) &&
+      ttEng.extraTurbos[0].spoolUpS > ttEng.turbo.spoolUpS &&
+      !twinTurbo.unmapped.some((u) => /TURBO_1/.test(u.from)) &&
+      modSimProfile(VEHICLE_MODELS['bmw-m1-procar'].simProfile!, twinTurbo.file, 'twin-turbo-check').ok,
+    `t0.spoolUpS=${ttEng.turbo?.spoolUpS.toFixed(3)} t1.spoolUpS=${ttEng.extraTurbos?.[0]?.spoolUpS.toFixed(3)}`,
+  );
+  const badExtraTurbo = structuredClone(twinTurbo.file) as any;
+  badExtraTurbo.profile.config.engine.extraTurbos = [{ maxBoost: 1 }];
+  check('... malformed extraTurbos refused', !modSimProfile(VEHICLE_MODELS['bmw-m1-procar'].simProfile!, badExtraTurbo, 'bad-tt').ok);
+
+  const ttSim = new VehiclePhysics({ config: twinTurbo.profile.config, ground: flatGround });
+  ttSim.reset(0, 0, 0, 25);
+  let ttNaN = false;
+  let maxBar = 1;
+  for (let i = 0; i < 600; i++) {
+    ttSim.step(1 / 500, { throttle: 1, brake: 0, steer: 0 });
+    const bar = ttSim.turboBoostBar;
+    if (!Number.isFinite(bar) || !Number.isFinite(ttSim.telemetry.rpm) || !Number.isFinite(ttSim.telemetry.speedKmh)) ttNaN = true;
+    if (bar > maxBar) maxBar = bar;
+  }
+  check(
+    'twin-turbo runtime spools both turbos independently with zero NaN and summed boost bar > single turbo',
+    !ttNaN && maxBar > 1.85,
+    `maxBoostBar=${maxBar.toFixed(2)}`,
+  );
+  const ttDrive = await driveCheck(twinTurbo.profile);
+  check('twin-turbo car passes driveCheck', ttDrive.ok, ttDrive.problems.join('; '));
 
   console.log('\n== The not-carried list');
   const keys = plain.unmapped.map((u) => `${u.from} | ${u.why}`);

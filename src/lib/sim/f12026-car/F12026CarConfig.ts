@@ -213,6 +213,8 @@ export interface EngineData {
   wetPedalMap?: boolean;
   /** Turbocharger; absent: naturally aspirated */
   turbo?: TurboData;
+  /** Additional turbochargers (twin/quad-turbo setups): each spools independently and adds to total boost */
+  extraTurbos?: TurboData[];
   /**
    * A regulated limit on the power the driven axle's shafts carry, engine and hybrid motor together, as the torque
    * sensors on an LMDh car's driveshafts enforce it: `curve` is that power against engine speed (rpm → kW after the

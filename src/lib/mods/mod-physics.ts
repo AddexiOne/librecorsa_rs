@@ -116,16 +116,24 @@ const driveAccounting = shaped(
     aiButton: (x) => typeof x === "boolean",
   },
 );
+const turboData = shaped(
+  { maxBoost: atLeast0, referenceRpm: positive, gamma: finiteNumber, spoolUpS: positive, spoolRefRpm: positive, spoolDownS: positive, displayMaxBoostBar: atLeast0 },
+  { throttleInBoostLaw: (x) => typeof x === "boolean" },
+);
 const OPTIONAL_PATHS: ReadonlyMap<string, { ok: (v: unknown) => boolean; what: string }> = new Map([
   ["profile.config.clutch.launchRpm", { ok: positive, what: "an engine speed above 0 (rpm)" }],
   [
     "profile.config.engine.turbo",
     {
-      ok: shaped(
-        { maxBoost: atLeast0, referenceRpm: positive, gamma: finiteNumber, spoolUpS: positive, spoolRefRpm: positive, spoolDownS: positive, displayMaxBoostBar: atLeast0 },
-        { throttleInBoostLaw: (x) => typeof x === "boolean" },
-      ),
+      ok: turboData,
       what: "a turbo: maxBoost, referenceRpm, gamma, spoolUpS, spoolRefRpm, spoolDownS, displayMaxBoostBar (times and speeds above 0), and throttleInBoostLaw (true or false) if it has one",
+    },
+  ],
+  [
+    "profile.config.engine.extraTurbos",
+    {
+      ok: (v) => Array.isArray(v) && v.length >= 1 && v.length <= 8 && v.every(turboData),
+      what: "1 to 8 extra turbos, each with maxBoost, referenceRpm, gamma, spoolUpS, spoolRefRpm, spoolDownS, displayMaxBoostBar (times and speeds above 0), and throttleInBoostLaw if it has one",
     },
   ],
   [
