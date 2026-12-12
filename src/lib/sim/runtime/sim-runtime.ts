@@ -604,6 +604,7 @@ export class SimRuntime {
     const frozen = race?.field.playerFrozen === true;
     const onGrid = frozen && race!.field.manualStart && !race!.field.gridStanding;
     if (race) car.gridHold = onGrid;
+    if (race) car.inRace = race.field.raceRulesActive;
     const stepped = !frozen || onGrid;
     if (stepped) {
       car.step(dtS, inputs);

@@ -4042,7 +4042,7 @@ export class F12026CarSim implements SimulatorCar {
     const plan = this.aiPlan;
     let kappa: number;
     if (plan) {
-      kappa = this.planCurvature(plan, p, speed);
+      kappa = this.planCurvature(plan, p, speed, h);
     } else {
     const lookS = (p.s + Math.max(10, (speed * 0.55) / this.aiSteerGain)) % L;
     const look = this.track.getSampleAtDistanceInto
@@ -4667,7 +4667,7 @@ export class F12026CarSim implements SimulatorCar {
    * steering's lag, plus a pull onto the path on the lateral error and its rate. The target is the plan's offset with
    * the traffic bias, kept inside the autopilot's usable road (edges and lips as ever, `planTargetAt`).
    */
-  private planCurvature(plan: AiDrivePlan, p: { s: number; lateralOffset: number; sample: TrackSamplePoint }, speed: number): number {
+  private planCurvature(plan: AiDrivePlan, p: { s: number; lateralOffset: number; sample: TrackSamplePoint }, speed: number, dtS: number): number {
     const v = this.vehicle;
     const t = plan.track;
     // Pure pursuit on the plan's own path with a short look-ahead: geometric, so it holds when the line crosses the
@@ -4710,7 +4710,7 @@ export class F12026CarSim implements SimulatorCar {
       // (an AMG in Rwanda's shower knocked off line by a braking car weaved 17 m off the road and into the wall). Dry
       // tracking is unchanged, as the circuits' line checks were made on it
       if (wet <= 0.15 || eFar <= 0) {
-        this.trackI = clamp(this.trackI + TRACK_KI * errLeft * CONTROL_DT_S, -TRACK_I_MAX_MS2, TRACK_I_MAX_MS2);
+        this.trackI = clamp(this.trackI + TRACK_KI * errLeft * dtS, -TRACK_I_MAX_MS2, TRACK_I_MAX_MS2);
       }
       kappa += this.trackI / Math.max(100, speed * speed);
     }
