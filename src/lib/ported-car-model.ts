@@ -545,6 +545,7 @@ export function tyreAxle(tyre: THREE.Mesh, local: THREE.Matrix4): THREE.Vector3 
  * the wheel looks the same at rest and spins true. Done once on the template.
  */
 function alignWheelAxles(scene: THREE.Object3D): void {
+  const replacedGeometries = new Set<THREE.BufferGeometry>();
   for (const name of WHEELS) {
     const wheel = scene.getObjectByName(name);
     if (!wheel) continue;
@@ -565,7 +566,9 @@ function alignWheelAxles(scene: THREE.Object3D): void {
     for (const mesh of meshes) {
       // bake the mesh's own transform relative to the wheel, then turn it onto the axle
       const meshLocal = toWheel.clone().multiply(mesh.matrixWorld);
-      mesh.geometry = mesh.geometry.clone();
+      const prevGeometry = mesh.geometry;
+      mesh.geometry = prevGeometry.clone();
+      replacedGeometries.add(prevGeometry);
       mesh.geometry.applyMatrix4(R.clone().multiply(meshLocal));
       mesh.removeFromParent();
       wheel.add(mesh);
@@ -575,6 +578,16 @@ function alignWheelAxles(scene: THREE.Object3D): void {
     }
     wheel.quaternion.multiply(align.clone().invert());
     wheel.updateMatrixWorld(true);
+  }
+  if (replacedGeometries.size > 0) {
+    const stillUsed = new Set<THREE.BufferGeometry>();
+    scene.traverse((obj) => {
+      const mesh = obj as THREE.Mesh;
+      if (mesh.isMesh && mesh.geometry) stillUsed.add(mesh.geometry);
+    });
+    for (const geo of replacedGeometries) {
+      if (!stillUsed.has(geo)) geo.dispose();
+    }
   }
 }
 
@@ -703,6 +716,7 @@ export function createPortedCarRig(options: PortedCarOptions): SimCarRig {
   const skinSlots: SkinSlot[] = [];
   let proceduralLivery: ProceduralLiveryController | null = null;
   let brakeGlow: BrakeGlow | null = null;
+  let shadowTwin: ShadowTwin | null = null;
   let wantShadowTwin = Boolean(options.shadowTwin);
   let buildShadowTwinNow: (() => void) | null = null;
   let skin = options.skin ?? null;
@@ -1009,7 +1023,6 @@ export function createPortedCarRig(options: PortedCarOptions): SimCarRig {
     // The player's rigid bodywork in the sun's shadow as one draw per face side; only parts that move (STEER) or swap
     // visibility with liveries (partVariants / PART_*) are skipped. Transparent glass does not cast shadows, so direct
     // sunlight enters closed cockpits naturally through windscreens and side windows.
-    let shadowTwin: ShadowTwin | null = null;
     const installTwin = () => {
       if (!body || shadowTwin || options.opponent) return;
       const variantNodes = new Set(Object.keys(extras.partVariants ?? {}));
@@ -1244,17 +1257,32 @@ export function createPortedCarRig(options: PortedCarOptions): SimCarRig {
     },
     updateFromTelemetry,
     dispose: () => {
+      if (disposed) return;
       disposed = true;
       extFxCtrl?.dispose();
       extFxCtrl = null;
       opponentLod?.dispose();
+      opponentLod = null;
       driver?.dispose();
+      driver = null;
+      standInHelmet?.dispose();
+      standInHelmet = null;
+      standInFigure?.dispose();
+      standInFigure = null;
       proceduralLivery?.dispose();
+      proceduralLivery = null;
+      brakeGlow?.dispose();
+      brakeGlow = null;
+      shadowTwin?.dispose();
+      shadowTwin = null;
+      buildShadowTwinNow = null;
       for (const c of corners) {
         c.tyre?.dispose();
         if (c.blur) disposeWheelBlur(c.blur);
       }
+      corners.length = 0;
       for (const slot of skinSlots) if (slot.ownedBySkin) slot.mat.dispose();
+      skinSlots.length = 0;
       root.removeFromParent();
     },
   };

@@ -1,6 +1,8 @@
 import * as THREE from "three";
 import { attachWheelBlur, disposeWheelBlur } from "@/lib/render/wheel-blur";
 import { createGltfLoader } from "@/lib/render/gltf-loader";
+import { carTextureBudget } from "@/lib/render/car-texture-budget";
+import { lightCarMemory } from "@/lib/render/car-memory";
 import { sharpenCarMaps } from "@/lib/render/ported-car-materials";
 import { assetProgress, type AssetTaskId } from "@/lib/loading/asset-progress";
 import { clone as cloneSkinned } from "three/examples/jsm/utils/SkeletonUtils.js";
@@ -112,7 +114,9 @@ export function loadLc26Template(modelUrl: string = LC26_MODEL_URL, task: AssetT
       const url = withBasePath(modelUrl);
       assetProgress.begin(task);
       try {
-        const gltf = await createGltfLoader().loadAsync(url, (event) => assetProgress.progress(task, event));
+        const loader = createGltfLoader();
+        if (lightCarMemory()) loader.register(carTextureBudget());
+        const gltf = await loader.loadAsync(url, (event) => assetProgress.progress(task, event));
         const scene = gltf.scene;
         // Per-compound tyre maps are stored as extra textures (index list in the root node extras)
         const tyreIdx = ((scene.getObjectByName("LC26") ?? scene.getObjectByName("VF26"))?.userData /* keep-old-id */?.tyreMaps ?? {}) as Record<string, number>;
@@ -671,7 +675,11 @@ export function attachLc26Model(
     driverFigure?.setColours(livery.primary, livery.secondary, livery.accent);
   };
 
+  let disposed = false;
+
   const dispose = () => {
+    if (disposed) return;
+    disposed = true;
     shadowTwin?.dispose();
     shadowTwin = null;
     proceduralPaint?.dispose?.();
@@ -682,9 +690,13 @@ export function attachLc26Model(
     for (const g of ownMergedGeometries) g.dispose();
     for (const m of ownZone.values()) m.dispose();
     ownRimMat?.dispose();
+    for (const m of ledMats) m.dispose();
+    ledMats.length = 0;
     for (const h of liveTyreHandles) h.dispose();
     bodyGroup.removeFromParent();
     for (const c of corners) {
+      c.discMat?.dispose();
+      c.discMat = null;
       c.steer.removeFromParent();
       if (c.blur) disposeWheelBlur(c.blur);
     }
