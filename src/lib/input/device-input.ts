@@ -678,6 +678,17 @@ function axisPedal(pads: readonly PadLike[], b: PedalBinding | null): number {
   return p ? pedalValue(p.axes[b.axis] ?? b.idle, b, 1) : 0;
 }
 
+/** True when a bound wheel steering axis and all bound pedal devices (throttle, brake, clutch) are currently connected */
+export function areBoundWheelDevicesPresent(pads: readonly PadLike[], wheel: WheelSettings): boolean {
+  return (
+    wheel.steer !== null &&
+    findPad(pads, wheel.steer.padId) !== undefined &&
+    (!wheel.throttle || findPad(pads, wheel.throttle.padId) !== undefined) &&
+    (!wheel.brake || findPad(pads, wheel.brake.padId) !== undefined) &&
+    (!wheel.clutch || findPad(pads, wheel.clutch.padId) !== undefined)
+  );
+}
+
 /** The devices a wheel binding names (the steering's, then any separate pedals'); null without a steering binding */
 function boundWheelDevices(wheel: WheelSettings): string | null {
   return wheel.steer
@@ -746,12 +757,8 @@ export class DeviceInputReader {
     const frame: DeviceFrame = { throttle: 0, brake: 0, clutch: 0, handbrake: 0, boostHeld: false, pressed, source: null };
     const wheel = settings.wheel;
     const wheelPad = wheel.steer ? findPad(pads, wheel.steer.padId) : undefined;
-    // Pedals on their own USB device count too: losing the brake pedal silently is worse than losing the wheel
-    const present =
-      wheelPad !== undefined &&
-      (!wheel.throttle || findPad(pads, wheel.throttle.padId) !== undefined) &&
-      (!wheel.brake || findPad(pads, wheel.brake.padId) !== undefined) &&
-      (!wheel.clutch || findPad(pads, wheel.clutch.padId) !== undefined);
+    // Pedals on their own USB device count too: losing the brake or clutch pedal silently is worse than losing the wheel
+    const present = areBoundWheelDevicesPresent(pads, wheel);
     // Lost means the same bound devices were all connected last frame and one is gone now: clearing or rebinding the
     // steering (or the pedals) with everything plugged in is a settings change, not an unplug
     const devices = boundWheelDevices(wheel);

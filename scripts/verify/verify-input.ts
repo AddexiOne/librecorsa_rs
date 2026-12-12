@@ -62,6 +62,7 @@ import {
 } from '../../src/lib/input/bindings';
 import {
   anyButtonOrHatDown,
+  areBoundWheelDevicesPresent,
   autoConfigureWheel,
   buttonBindingDown,
   CAR_WHEEL_LOCK_DEG,
@@ -1043,6 +1044,23 @@ check('an unplugged wheel is reported once (the game pauses), not silently hande
   const r2 = new DeviceInputReader();
   assert.equal(r2.read([pad('DD base', '', [0.1]), pad('Pedals', '', [0, 1, 1])], pedalled, 1 / 60).wheelLost, undefined);
   assert.equal(r2.read([pad('DD base', '', [0.1])], pedalled, 1 / 60).wheelLost, true, 'pedals unplugged');
+
+  // Shared presence check covers steer, throttle, brake, and a standalone USB clutch pedal
+  const withClutch = {
+    ...pedalled.wheel,
+    clutch: { padId: 'Clutch', axis: 0, idle: -1, full: 1 },
+  };
+  const ddPad = pad('DD base', '', [0.1]);
+  const pedalsPad = pad('Pedals', '', [0, 1, 1]);
+  const clutchPad = pad('Clutch', '', [-1]);
+  assert.equal(areBoundWheelDevicesPresent([ddPad, pedalsPad, clutchPad], DEFAULT_WHEEL_SETTINGS), false, 'unbound steer');
+  assert.equal(areBoundWheelDevicesPresent([ddPad, pedalsPad, clutchPad], withClutch), true, 'all bound devices present');
+  assert.equal(areBoundWheelDevicesPresent([ddPad, pedalsPad], withClutch), false, 'missing standalone clutch');
+  assert.equal(areBoundWheelDevicesPresent([pedalsPad, clutchPad], withClutch), false, 'missing wheel base');
+  const r3 = new DeviceInputReader();
+  const clutchSettings = { wheel: withClutch, padButtons: BUMPER_SHIFT_BUTTONS };
+  assert.equal(r3.read([ddPad, pedalsPad, clutchPad], clutchSettings, 1 / 60).wheelLost, undefined);
+  assert.equal(r3.read([ddPad, pedalsPad], clutchSettings, 1 / 60).wheelLost, true, 'standalone clutch unplugged');
 });
 
 check('wheel shift paddles (e.g. Moza R3 buttons 12/13) never adjust TC / MFD dials, and MFD controls can be rebound and unbound', () => {
