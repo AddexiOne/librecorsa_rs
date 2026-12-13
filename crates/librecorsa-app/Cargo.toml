@@ -1,0 +1,16 @@
+[package]
+name = "librecorsa-app"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[[bin]]
+name = "librecorsa"
+path = "src/main.rs"
+
+[dependencies]
+librecorsa-core = { path = "../librecorsa-core" }
+gpui.workspace = true
+gpui_platform.workspace = true
+serde.workspace = true
+serde_json.workspace = true
