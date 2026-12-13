@@ -6,6 +6,7 @@ use crate::drive::{CamMode, Drive, PAUSE_ITEMS};
 use crate::hud::{self, prompt};
 use crate::theme::*;
 use crate::view::{paint_map, paint_world, TrackGeo};
+use crate::view3d;
 use gpui::prelude::*;
 use gpui::*;
 use librecorsa_core::math::Vec2;
@@ -104,6 +105,8 @@ pub struct LibreCorsa {
     notice: Option<String>,
     /// Scroll state of the focused screen's rows, so the keyboard cursor stays in view
     scroll: ScrollHandle,
+    /// The 3D renderer, shared by the race and the title screen's demo
+    view3d: view3d::Shared,
 }
 
 impl LibreCorsa {
@@ -139,6 +142,7 @@ impl LibreCorsa {
             demo: None,
             notice: None,
             scroll: ScrollHandle::new(),
+            view3d: view3d::View3d::shared(),
         };
         if !app.tracks.contains_key(&app.settings.track) {
             if let Some(id) = app.track_ids().first() {
@@ -156,7 +160,8 @@ impl LibreCorsa {
     }
 
     /// Opens a screen straight away (`LIBRECORSA_START=setup|garage|settings|race|qualifying|tt|practice|results`),
-    /// optionally on autopilot (`LIBRECORSA_AUTOPILOT=1`) and simulated ahead (`LIBRECORSA_SKIP=<seconds>`)
+    /// optionally on autopilot (`LIBRECORSA_AUTOPILOT=1`), simulated ahead (`LIBRECORSA_SKIP=<seconds>`) and with a
+    /// given camera (`LIBRECORSA_CAMERA`)
     fn debug_start(&mut self, start: &str) {
         let kind = match start {
             "setup" => return self.go(Screen::Setup),
@@ -180,6 +185,17 @@ impl LibreCorsa {
             }
             if let Some(secs) = std::env::var("LIBRECORSA_SKIP").ok().and_then(|s| s.parse::<f64>().ok()) {
                 d.fast_forward(secs);
+            }
+            // LIBRECORSA_CAMERA=cockpit|tcam|chase3d|chase|fixed|wide
+            if let Ok(c) = std::env::var("LIBRECORSA_CAMERA") {
+                d.cam_mode = match c.as_str() {
+                    "tcam" => CamMode::TCam,
+                    "chase3d" => CamMode::Chase3d,
+                    "chase" => CamMode::Chase,
+                    "fixed" => CamMode::Fixed,
+                    "wide" => CamMode::Wide,
+                    _ => CamMode::Cockpit,
+                };
             }
             if start == "pause" {
                 d.pause = Some(0);
@@ -413,7 +429,10 @@ impl LibreCorsa {
             Row::new("show_racing_line", "Racing line", "R toggles it while driving", "", RowKind::Toggle(s.show_racing_line)).modified(s.show_racing_line != d.show_racing_line),
             Row::new("hud_scale", "HUD size", "", format!("{:.0} %", s.hud_scale * 100.0), RowKind::Slider(((s.hud_scale - 0.7) / 0.8) as f32)).modified(s.hud_scale != d.hud_scale),
             Row::header("Camera"),
-            Row::new("camera_rotates", "Chase camera", "Off: north up; V cycles the camera", "", RowKind::Toggle(s.camera_rotates)).modified(s.camera_rotates != d.camera_rotates),
+            Row::new("view_3d", "3D view", "Cockpit, T-cam and chase cameras; off: the map from above", "", RowKind::Toggle(s.view_3d)).modified(s.view_3d != d.view_3d),
+            Row::new("render_scale", "3D resolution", "Lower it if the frame rate drops", format!("{:.0} %", s.render_scale * 100.0), RowKind::Slider(((s.render_scale - 0.5) / 0.5) as f32)).modified(s.render_scale != d.render_scale),
+            Row::new("shadows", "Shadows", "The sun's shadows in the 3D view", "", RowKind::Toggle(s.shadows)).modified(s.shadows != d.shadows),
+            Row::new("camera_rotates", "Map rotates", "The top-down map turns with the car; V cycles the cameras", "", RowKind::Toggle(s.camera_rotates)).modified(s.camera_rotates != d.camera_rotates),
             Row::new("camera_zoom", "Zoom", "- and = while driving", format!("{:.0} %", s.camera_zoom * 100.0), RowKind::Slider(((s.camera_zoom - 0.4) / 2.6) as f32)).modified(s.camera_zoom != d.camera_zoom),
             Row::header(""),
             Row::new("reset_settings", "Reset settings", "Everything back to the defaults (setups are kept)", "", RowKind::Action(ButtonKind::Danger)),
@@ -589,6 +608,9 @@ impl LibreCorsa {
             "show_racing_line" => toggle!(show_racing_line),
             "hud_scale" => slide!(hud_scale, 0.05, 0.7, 1.5),
             "camera_rotates" => toggle!(camera_rotates),
+            "view_3d" => toggle!(view_3d),
+            "render_scale" => slide!(render_scale, 0.05, 0.5, 1.0),
+            "shadows" => toggle!(shadows),
             "camera_zoom" => slide!(camera_zoom, 0.1, 0.4, 3.0),
             "reset_settings" if act == Act::Activate => {
                 let setups = std::mem::take(&mut s.setups);
@@ -787,13 +809,38 @@ impl LibreCorsa {
 
     // ── Rendering ──────────────────────────────────────────────────────────────────────────────────────────────────
 
-    fn world_canvas(d: &Drive) -> impl IntoElement {
+    /// The world under the HUD: the 3D view for the 3D cameras, else (or if the GPU will not have it) the map
+    fn world_canvas(d: &mut Drive, v3: &view3d::Shared) -> impl IntoElement {
+        let use_3d = d.cam_mode.is_3d() && d.settings.view_3d && v3.borrow().failed.is_none();
+        if d.cam_mode.is_3d() && v3.borrow().failed.is_some() {
+            // The GPU would not draw it: back to the map, and leave the 3D cameras out of the cycle
+            d.cam_mode = CamMode::Chase;
+            d.settings.view_3d = false;
+        }
+        let frame3d = use_3d.then(|| {
+            let (cars, camera, lights) = d.scene3d();
+            view3d::Frame3d {
+                track: d.session.track.clone(),
+                cars,
+                camera,
+                lights,
+                time: d.session.time as f32,
+                render_scale: d.settings.render_scale as f32,
+                shadows: d.settings.shadows,
+            }
+        });
+        let v3 = v3.clone();
         let geo = d.geo.clone();
         let chase = d.cam_mode == CamMode::Chase && d.replay.is_none();
         let scene = d.scene(d.camera(point(px(0.0), px(0.0)), 0.0));
         canvas(
             move |_, _, _| {},
             move |bounds, _, window, cx| {
+                if let Some(f) = &frame3d {
+                    if view3d::paint(&v3, f, bounds, window, cx) {
+                        return;
+                    }
+                }
                 let mut scene = scene;
                 let c = bounds.center();
                 scene.cam.origin = if chase { point(c.x, c.y + bounds.size.height * 0.16) } else { c };
@@ -880,10 +927,11 @@ impl LibreCorsa {
                     if en.clockwise { "clockwise" } else { "anticlockwise" }
                 ))))
             });
+        let v3 = self.view3d.clone();
         div()
             .size_full()
             .relative()
-            .when_some(self.demo.as_ref(), |e, d| e.child(Self::world_canvas(d)))
+            .when_some(self.demo.as_mut().map(|d| Self::world_canvas(d, &v3)), |e, c| e.child(c))
             .child(div().absolute().inset_0().bg(linear_gradient(90.0, linear_color_stop(hexa(VOID, 0.96), 0.0), linear_color_stop(hexa(VOID, 0.2), 0.75))))
             .child(
                 div()
@@ -1257,8 +1305,10 @@ impl LibreCorsa {
             self.show_results();
             return self.render_results(window, cx);
         }
+        let v3 = self.view3d.clone();
+        let world = Self::world_canvas(self.drive.as_mut().unwrap(), &v3);
         let d = self.drive.as_ref().unwrap();
-        let mut root = div().size_full().relative().bg(hex(0x0D1611)).child(Self::world_canvas(d)).child(hud::hud(d));
+        let mut root = div().size_full().relative().bg(hex(0x0D1611)).child(world).child(hud::hud(d));
         if let Some(sel) = d.pause {
             root = root.child(self.pause_menu(sel, cx));
         }
@@ -1331,8 +1381,10 @@ impl LibreCorsa {
         if d.replay.is_some() {
             d.tick();
             window.request_animation_frame();
+            let v3 = self.view3d.clone();
+            let world = Self::world_canvas(self.drive.as_mut().unwrap(), &v3);
             let d = self.drive.as_ref().unwrap();
-            return div().size_full().relative().child(Self::world_canvas(d)).child(hud::hud(d));
+            return div().size_full().relative().child(world).child(hud::hud(d));
         }
         let d = self.drive.as_ref().unwrap();
         let s = &d.session;

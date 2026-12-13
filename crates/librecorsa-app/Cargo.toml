@@ -10,8 +10,11 @@ path = "src/main.rs"
 
 [dependencies]
 librecorsa-core = { path = "../librecorsa-core" }
+librecorsa-render3d = { path = "../librecorsa-render3d" }
 gpui.workspace = true
 gpui_platform.workspace = true
 serde.workspace = true
 serde_json.workspace = true
 anyhow = "1"
+image = { version = "0.25", default-features = false }
+smallvec = "1"

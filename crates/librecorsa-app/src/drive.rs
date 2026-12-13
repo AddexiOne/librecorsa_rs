@@ -10,6 +10,7 @@ use librecorsa_core::race::{Phase, Session, SessionConfig};
 use librecorsa_core::replay::CarFrame;
 use librecorsa_core::settings::Settings;
 use librecorsa_core::track::Track;
+use librecorsa_render3d as r3d;
 use std::collections::VecDeque;
 use std::rc::Rc;
 use std::sync::Arc;
@@ -28,27 +29,50 @@ pub struct Held {
     pub half_brake: bool,
 }
 
-#[derive(Clone, Copy, PartialEq, Eq)]
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub enum CamMode {
+    /// 3D, from the driver's seat
+    Cockpit,
+    /// 3D, on the roll hoop
+    TCam,
+    /// 3D, behind the car
+    Chase3d,
+    /// The map from above, turning with the car
     Chase,
+    /// The map from above, north up
     Fixed,
     Wide,
 }
 
 impl CamMode {
-    pub fn next(self) -> Self {
-        match self {
+    /// The next camera (V); the 3D ones only when the 3D view is on
+    pub fn next(self, with_3d: bool) -> Self {
+        let n = match self {
+            CamMode::Cockpit => CamMode::TCam,
+            CamMode::TCam => CamMode::Chase3d,
+            CamMode::Chase3d => CamMode::Chase,
             CamMode::Chase => CamMode::Fixed,
             CamMode::Fixed => CamMode::Wide,
-            CamMode::Wide => CamMode::Chase,
+            CamMode::Wide => CamMode::Cockpit,
+        };
+        if !with_3d && n.is_3d() {
+            CamMode::Chase
+        } else {
+            n
         }
     }
     pub fn label(self) -> &'static str {
         match self {
-            CamMode::Chase => "Chase",
-            CamMode::Fixed => "North up",
-            CamMode::Wide => "Wide",
+            CamMode::Cockpit => "Cockpit",
+            CamMode::TCam => "T-cam",
+            CamMode::Chase3d => "Chase",
+            CamMode::Chase => "Map, turning",
+            CamMode::Fixed => "Map, north up",
+            CamMode::Wide => "Map, wide",
         }
+    }
+    pub fn is_3d(self) -> bool {
+        matches!(self, CamMode::Cockpit | CamMode::TCam | CamMode::Chase3d)
     }
 }
 
@@ -98,6 +122,13 @@ pub struct Drive {
     pub replay: Option<ReplayView>,
     pub settings: Settings,
     pub toast: Option<(String, f64)>,
+    /// Each car's wheels' rolling angles, for the 3D view
+    pub wheel_spin: Vec<[f32; 4]>,
+    /// The 3D chase camera's lagged heading, and the head's sway in the cockpit
+    pub chase_yaw: f64,
+    pub head: [f64; 3],
+    /// Where each car was along the lap, to find the road under it quickly
+    s_hint: Vec<f64>,
 }
 
 impl Drive {
@@ -116,7 +147,13 @@ impl Drive {
             pit_limiter: false,
             last: None,
             acc: 0.0,
-            cam_mode: if settings.camera_rotates { CamMode::Chase } else { CamMode::Fixed },
+            cam_mode: if settings.view_3d {
+                CamMode::Cockpit
+            } else if settings.camera_rotates {
+                CamMode::Chase
+            } else {
+                CamMode::Fixed
+            },
             cam_up: 0.0,
             cam_scale: 0.0,
             cam_center: Vec2::ZERO,
@@ -138,6 +175,10 @@ impl Drive {
             replay: None,
             settings: settings.clone(),
             toast: None,
+            wheel_spin: vec![[0.0; 4]; n],
+            chase_yaw: 0.0,
+            head: [0.0; 3],
+            s_hint: vec![0.0; n],
         }
     }
 
@@ -146,7 +187,7 @@ impl Drive {
         let mut d = Drive::new(config, track, geo, settings);
         d.demo = true;
         d.hud = false;
-        d.cam_mode = CamMode::Chase;
+        d.cam_mode = if settings.view_3d { CamMode::Chase3d } else { CamMode::Chase };
         d.zoom = 0.8;
         d.toggle_autopilot();
         d
@@ -211,7 +252,7 @@ impl Drive {
             "q" => self.pending_down = true,
             "escape" | "p" => self.pause = Some(0),
             "v" => {
-                self.cam_mode = self.cam_mode.next();
+                self.cam_mode = self.cam_mode.next(self.settings.view_3d);
                 let m = self.cam_mode.label();
                 self.notify(format!("Camera: {m}"));
             }
@@ -349,6 +390,7 @@ impl Drive {
         let steps = ((self.acc / DT).floor() as usize).min(60);
         self.acc -= steps as f64 * DT;
         self.run_steps(steps);
+        self.roll_wheels(steps as f64 * DT);
         self.sim_ms = lerp(self.sim_ms, t0.elapsed().as_secs_f64() * 1000.0, 0.1);
         self.record_marks(dt);
         if self.session.phase == Phase::Finished || self.session.player().finished {
@@ -487,11 +529,103 @@ impl Drive {
         (v.pos, v.heading, v.speed())
     }
 
+    /// The index of the car the camera follows
+    pub fn followed_index(&self) -> usize {
+        if let Some(rv) = &self.replay {
+            return rv.follow.min(self.session.cars.len().saturating_sub(1));
+        }
+        if self.demo {
+            self.session.standings()[0]
+        } else {
+            self.session.player
+        }
+    }
+
+    /// Everything the 3D view needs this frame: the cars' poses, the camera, the start lights
+    pub fn scene3d(&mut self) -> (Vec<r3d::CarPose>, r3d::Camera3d, u32) {
+        let track = self.session.track.clone();
+        let replay_frames: Option<Vec<CarFrame>> = self.replay.as_ref().and_then(|rv| self.session.replay.at(rv.t));
+        if self.s_hint.len() != self.session.cars.len() {
+            self.s_hint = vec![0.0; self.session.cars.len()];
+        }
+        let mut poses = Vec::with_capacity(self.session.cars.len());
+        for (i, c) in self.session.cars.iter().enumerate() {
+            let v = &c.vehicle;
+            let look = r3d::from_core::look(&v.spec, v.setup.compound, [c.color, v.spec.livery[1], v.spec.livery[2]], car_number(i, &c.code, c.is_player));
+            let spin = self.wheel_spin.get(i).copied().unwrap_or_default();
+            let max_steer = v.spec.max_steer_rad.max(0.01);
+            let mut pose = r3d::from_core::pose(v, &track, look, spin, (v.steer_angle / max_steer) as f32);
+            if let Some(f) = replay_frames.as_ref().and_then(|fr| fr.get(i)) {
+                let pr = track.project(f.pos, Some(self.s_hint[i]));
+                let pr = if pr.lateral.abs() > 60.0 { track.project(f.pos, None) } else { pr };
+                self.s_hint[i] = pr.s;
+                pose.pos = r3d::glam::Vec3::new(f.pos.x as f32, r3d::from_core::road_height(&track, pr.s, pr.lateral), f.pos.y as f32);
+                pose.heading = f.heading as f32;
+                pose.steer_input = (f.steer as f64 / max_steer) as f32;
+                pose.brake = f.brake;
+                pose.gear = f.gear as i32;
+                pose.speed_kmh = f.speed * 3.6;
+                pose.pitch = 0.0;
+                pose.roll = 0.0;
+                for w in pose.wheels.iter_mut().take(2) {
+                    w.steer = f.steer;
+                }
+            }
+            poses.push(pose);
+        }
+        let car = self.followed_index().min(poses.len().saturating_sub(1));
+        let camera = match self.cam_mode {
+            CamMode::Cockpit | CamMode::TCam => r3d::Camera3d::Onboard {
+                car,
+                mount: if self.cam_mode == CamMode::Cockpit { r3d::Onboard::Cockpit } else { r3d::Onboard::TCam },
+                head: if self.replay.is_none() && car == self.session.player {
+                    r3d::glam::Vec3::new(self.head[0] as f32, self.head[1] as f32, self.head[2] as f32)
+                } else {
+                    r3d::glam::Vec3::ZERO
+                },
+                look_yaw: 0.0,
+            },
+            _ => r3d::Camera3d::Chase { car, yaw: self.chase_yaw as f32, dist: 7.0 / self.zoom.clamp(0.4, 3.0) as f32, height: 1.45 },
+        };
+        let lights = match self.session.phase {
+            Phase::Lights { lit, .. } => lit as u32,
+            _ => 0,
+        };
+        (poses, camera, lights)
+    }
+
+    /// Turns every wheel by its speed over `dt`
+    fn roll_wheels(&mut self, dt: f64) {
+        if self.wheel_spin.len() != self.session.cars.len() {
+            self.wheel_spin = vec![[0.0; 4]; self.session.cars.len()];
+        }
+        for (c, spin) in self.session.cars.iter().zip(self.wheel_spin.iter_mut()) {
+            for (k, w) in c.vehicle.wheels.iter().enumerate() {
+                spin[k] = ((spin[k] as f64 + w.omega * dt) % std::f64::consts::TAU) as f32;
+            }
+        }
+    }
+
     fn update_camera(&mut self, dt: f64) {
         let (pos, heading, speed) = self.followed();
+        // 3D chase: the camera swings round behind the car with a little lag
+        let yk = 1.0 - (-dt * 4.0).exp();
+        self.chase_yaw += wrap_angle(heading - self.chase_yaw) * yk;
+        if self.cam_scale == 0.0 {
+            self.chase_yaw = heading;
+        }
+        // The head sways with the load: pushed forward under braking, out of the turn in corners
+        {
+            let v = &self.session.player().vehicle;
+            let target = [clamp(v.ay * 0.0011, -0.035, 0.035), clamp(-0.0004 * v.ax.abs(), -0.01, 0.0), clamp(-v.ax * 0.0009, -0.03, 0.03)];
+            let hk = 1.0 - (-dt * 6.0).exp();
+            for (h, t) in self.head.iter_mut().zip(target) {
+                *h = lerp(*h, t, hk);
+            }
+        }
         // Pull out as speed rises; the wide camera shows the corner after next
         let base = match self.cam_mode {
-            CamMode::Chase => 15.0,
+            CamMode::Chase | CamMode::Cockpit | CamMode::TCam | CamMode::Chase3d => 15.0,
             CamMode::Fixed => 12.0,
             CamMode::Wide => 5.0,
         };
@@ -522,7 +656,7 @@ impl Drive {
             _ => origin,
         };
         let up = match self.cam_mode {
-            CamMode::Chase => self.cam_up,
+            CamMode::Chase | CamMode::Cockpit | CamMode::TCam | CamMode::Chase3d => self.cam_up,
             _ => -std::f64::consts::FRAC_PI_2,
         };
         Cam { center: self.cam_center, up, scale: self.cam_scale.max(0.5), origin: o }
@@ -616,5 +750,15 @@ impl Drive {
             Driven::Rear => "RWD",
             Driven::Front => "FWD",
         }
+    }
+}
+
+/// A car's racing number: the AI drivers' own, the player's 1
+fn car_number(index: usize, code: &str, player: bool) -> u32 {
+    let h = code.bytes().fold(index as u32 * 7 + 3, |a, b| a.wrapping_mul(31).wrapping_add(b as u32));
+    if player {
+        1
+    } else {
+        2 + h % 97
     }
 }

@@ -1,10 +1,12 @@
-//! LibreCorsa, the Rust and gpui edition: a top-down racing simulator on the LibreCorsa physics model.
+//! LibreCorsa, the Rust and gpui edition: a racing simulator on the LibreCorsa physics model, from the cockpit in 3D
+//! or from above on the map.
 
 mod app;
 mod drive;
 mod hud;
 mod theme;
 mod view;
+mod view3d;
 
 use gpui::*;
 use gpui_platform::application;

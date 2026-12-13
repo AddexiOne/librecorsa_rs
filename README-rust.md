@@ -3,20 +3,24 @@
 *Français plus bas.*
 
 A port of LibreCorsa's simulation core to Rust, with a native desktop front end built on
-[gpui](https://crates.io/crates/gpui), the UI framework behind the Zed editor. The browser game renders a 3D
-scene with Three.js. This edition draws the circuit **from above** on a gpui canvas and keeps the menus, HUD and
-visual language from `docs/DESIGN.md`.
+[gpui](https://crates.io/crates/gpui), the UI framework behind the Zed editor. Like the browser game, it renders
+the race in **3D from the cockpit** (or a T-cam or chase camera), with the game's golden-hour lighting, and keeps
+the menus, HUD and visual language from `docs/DESIGN.md`. A top-down map view is still there as well.
 
+![Cockpit view](crates/librecorsa-app/screenshots/cockpit.jpg)
+![Chase camera](crates/librecorsa-app/screenshots/chase3d.jpg)
 ![Title screen](crates/librecorsa-app/screenshots/title.png)
-![Racing at Volt Club Ring](crates/librecorsa-app/screenshots/race.png)
+![Top-down map view at Volt Club Ring](crates/librecorsa-app/screenshots/race.png)
 ![Race setup](crates/librecorsa-app/screenshots/setup.png)
 
 ## Build and run
 
 ```sh
 cargo run --release -p librecorsa-app        # the game
-cargo test  --release -p librecorsa-core     # 29 physics, AI, race and settings tests
+cargo test  --release --workspace           # physics, AI, race, settings and 3D geometry tests
 cargo run   --release -p librecorsa-core --example ailap -- lc26 volt_club 60   # an AI lap, printed
+cargo run   --release -p librecorsa-render3d --example shot -- gt3 highland_sprint 10 /tmp/gt3
+                                             # 4 AI cars, 10 s in, rendered to PNG (cockpit, T-cam, chase, side)
 ```
 
 You need a recent stable Rust toolchain. On Linux you also need the X11/Wayland, xkbcommon and Vulkan development
@@ -24,6 +28,10 @@ packages that gpui requires. Without a GPU, Mesa's lavapipe works:
 `VK_ICD_FILENAMES=/usr/share/vulkan/icd.d/lvp_icd.json`.
 
 Settings and garage setups are saved to `$XDG_CONFIG_HOME/librecorsa/settings.json`.
+
+The 3D view picks Vulkan, Metal, DirectX 12 or OpenGL. `WGPU_BACKEND=gl` (or `vulkan`, `metal`, `dx12`) forces
+one, and `LIBRECORSA_MSAA=1` turns antialiasing off on slow GPUs. If no GPU adapter can be opened, the game falls
+back to the map view. On lavapipe (software rendering) it runs at about 12–16 fps at 1600×900.
 
 Circuits: the four built-in layouts are always available. Any `track_data.json` found under `public/tracks/<id>/`
 or `test-content/tracks/<id>/` (relative to the working directory, the executable, or `$LIBRECORSA_DATA`) is
@@ -38,7 +46,7 @@ loaded too.
 | E / Q | Shift up / down | C | Clutch |
 | Space / Z | Overtake mode · DRS | M / ; | ERS mode |
 | L / \\ | Pit limiter | 1 2 · 3 4 | TC − + · ABS − + |
-| [ ] | Brake bias | V | Camera (chase / north up / wide) |
+| [ ] | Brake bias | V | Camera: cockpit → T-cam → chase → map (turning / north up / wide) |
 | - = | Zoom | R | Racing line |
 | H · J | HUD · standings | O | Autopilot |
 | Backspace | Restart | I | Controls overlay |
@@ -86,11 +94,14 @@ Esc goes back. The mouse works everywhere: hovering focuses a row, clicking acti
 - **Garage**: a full setup per car (compound, pressures, camber, aero package, wing trim, ride heights, springs,
   ARBs, differential, brake bias and pressure, ABS, TC, fuel, ERS mode). It shows live downforce, drag and balance
   at 250 km/h.
-- **Settings**: driver code, units, keyboard steering curves and ramps, HUD parts, camera.
-- **Driving view**: rotating chase camera, north-up and wide cameras. The circuit is drawn with grass, gravel,
-  run-off, striped kerbs, edge lines, DRS zones, pit lane, walls, start chequers and sector marks. Cars are drawn
-  in their liveries (wheels that steer, wings, cockpit, brake lights, overtake light), with skid marks, a ghost
-  and car labels.
+- **Settings**: driver code, units, keyboard steering curves and ramps, HUD parts, camera, 3D view on/off, 3D
+  resolution (50–100 %) and shadows.
+- **3D driving view** (cockpit, T-cam and chase cameras), drawn by `librecorsa-render3d` under the gpui HUD. The
+  head moves with the g-forces. On the title screen the AI demo runs in 3D behind the menu.
+- **Map view**: turning, north-up and wide top-down cameras. The circuit is drawn with grass, gravel, run-off,
+  striped kerbs, edge lines, DRS zones, pit lane, walls, start chequers and sector marks. Cars are drawn in their
+  liveries (wheels that steer, wings, cockpit, brake lights, overtake light), with skid marks, a ghost and car
+  labels.
 - **HUD** (Blade layout):
   - Top left: position, lap and race clock, penalty badge, and standings with gaps, compounds and pit markers.
   - Top right: lap time, delta, last, best and fastest lap, and sector tiles in purple, green or amber.
@@ -101,14 +112,45 @@ Esc goes back. The mouse works everywhere: hovering focuses a row, clicking acti
     deploy and harvest; fuel with laps remaining; brake bias, TC, ABS and damage.
   - Elsewhere: g-meter, input trace, minimap, telemetry panel, controls overlay.
 - **Pause menu**, **results** (classification, your laps with sectors) and a **replay viewer** (follow any car,
-  scrub, 0.25× to 4×).
+  scrub, 0.25× to 4×; in 3D too).
+
+**`crates/librecorsa-render3d`** is the 3D renderer, the counterpart of the game's Three.js scene. It is written
+on [wgpu](https://wgpu.rs) (WebGPU's native implementation, which runs on Vulkan, Metal, DirectX 12 or OpenGL):
+
+- **How it reaches the screen**: gpui cannot host a foreign GPU surface. The renderer therefore has its own wgpu
+  device and draws each frame off screen, reads it back and hands it to gpui as an image, under the HUD. This
+  costs a copy per frame, but it keeps the two independent.
+- **Pipeline**:
+  - HDR (Rgba16Float) with 4× MSAA and reversed-Z depth;
+  - a 2048 px sun shadow map with PCF;
+  - a procedural sky with clouds and a sun disc, and exponential fog;
+  - a post pass with the game's GT7 tone curve (`gt7-curve.ts`), bloom, vignette, sRGB and dither.
+- **Lighting**: the game's golden hour (sun at 14°, warm key, sky and ground fill, exposure 1.15). Materials use
+  GGX speculars with a sky environment term; car paint has a clearcoat.
+- **Circuit**, built from the same track model as the physics:
+  - surfaces: asphalt with a rubbered racing line and edge lines, crowned kerbs, painted run-off, gravel, mown
+    grass. Their detail comes from the game's surface textures (`public/surface`), embedded in the binary;
+  - trackside: barriers and catch fences, start line, grid boxes, DRS lines, pit lane with garages, start gantry
+    with working lights, grandstand with crowd, braking boards, trees and hills.
+- **Cars**, procedural meshes:
+  - the open-wheeler follows the game's `car-builder-2026` (body sections, sidepods, halo, wings, diffuser,
+    airbox, mirrors, wishbones, driver);
+  - the GT3, Procar and road car share a parametric closed body with greenhouse, interior and, for the GT3, a
+    wing (a prototype style is there for future cars);
+  - all of them have tyres with the compound's band, wheels that spin and steer, brake lights, and a DRS flap that
+    opens;
+  - the steering wheel turns, with the driver's forearms, shift lights and gear and speed on its screen.
 
 ## What is not (yet) ported
 
 This is a port of the core and a new 2D front end, not a line-by-line translation of the 440,000-line TypeScript
 project. Not ported:
 
-- the Three.js 3D renderer, car models, liveries editor and camera system;
+- the game's GLB car models and hand-built circuit scenery. Cars and trackside here are procedural meshes,
+  close in proportions but simpler in detail;
+- in 3D: mirrors that reflect, environment reflections from a real cube map, rain spray, tyre smoke, damage
+  shown on the car, night lighting and changing time of day;
+- liveries editor;
 - audio;
 - multiplayer and the online services (Cloudflare workers, accounts, leaderboards);
 - gamepads, wheels, force feedback, touch controls;
@@ -126,16 +168,19 @@ The GT3, Procar and road car use estimated data rather than the TS files' full p
 # LibreCorsa — édition Rust + gpui
 
 Portage du cœur de simulation de LibreCorsa en Rust, avec une interface native construite sur
-[gpui](https://crates.io/crates/gpui), le framework d'interface de l'éditeur Zed. Le jeu web affiche une scène 3D
-avec Three.js. Cette édition dessine le circuit **vu de dessus** sur un canvas gpui et reprend les menus, le HUD et
-la charte de `docs/DESIGN.md`.
+[gpui](https://crates.io/crates/gpui), le framework d'interface de l'éditeur Zed. Comme le jeu web, elle affiche la
+course **en 3D depuis le cockpit** (ou en T-cam, ou en caméra de poursuite) avec l'éclairage de fin de journée du
+jeu, et reprend les menus, le HUD et la charte de `docs/DESIGN.md`. La vue carte de dessus est toujours là.
 
 ## Compiler et lancer
 
 ```sh
 cargo run --release -p librecorsa-app        # le jeu
-cargo test  --release -p librecorsa-core     # 29 tests (physique, IA, course, réglages)
+cargo test  --release --workspace           # tests physique, IA, course, réglages et géométrie 3D
+cargo run   --release -p librecorsa-render3d --example shot -- gt3 highland_sprint 10 /tmp/gt3   # rendus PNG
 ```
+
+La touche V change de caméra : cockpit → T-cam → poursuite → carte (tournante / nord en haut / large).
 
 Il faut une chaîne Rust stable récente. Sous Linux, il faut aussi les paquets de développement X11/Wayland,
 xkbcommon et Vulkan nécessaires à gpui. Sans carte graphique, lavapipe (Mesa) fonctionne :
@@ -154,12 +199,29 @@ Les réglages et les setups du garage sont enregistrés dans `$XDG_CONFIG_HOME/l
   - sessions course, qualifs, contre-la-montre et essais, avec feux, pénalités, drapeaux, contacts, fantôme et
     replay ;
   - réglages persistants.
-- **`librecorsa-app`** (gpui) : écran titre avec démo IA, préparation de course, garage, réglages, vue de conduite
-  avec caméra de poursuite, HUD complet, menu pause, résultats et lecteur de replay. Clavier et souris partout.
+- **`librecorsa-app`** (gpui) : écran titre avec démo IA en 3D, préparation de course, garage, réglages (dont vue
+  3D, résolution 3D et ombres), vue de conduite 3D ou carte, HUD complet, menu pause, résultats et lecteur de
+  replay. Clavier et souris partout.
+- **`librecorsa-render3d`** (wgpu), l'équivalent de la scène Three.js :
+  - **Affichage** : gpui ne sait pas accueillir une surface GPU externe. Le moteur a donc son propre device wgpu.
+    Il rend chaque image hors écran, la relit et la passe à gpui comme une image, sous le HUD.
+  - **Rendu** :
+    - HDR avec MSAA 4× ;
+    - ombres du soleil, ciel procédural et brouillard ;
+    - courbe de tons GT7 du jeu, bloom et vignettage.
+  - **Circuit** : piste avec trajectoire gommée, vibreurs, dégagements, graviers, gazon tondu, barrières et
+    grillages, stands, portique de départ avec feux, tribune, panneaux de freinage, arbres et collines.
+  - **Voitures** :
+    - monoplace d'après `car-builder-2026` (halo, ailerons, pilote) ;
+    - carrosserie fermée paramétrique pour les autres ;
+    - roues qui tournent et braquent, feux stop, volet DRS ;
+    - volant animé avec leds et écran.
 
 ## Non porté
 
-Rendu 3D Three.js, audio, multijoueur et services en ligne, manettes, volants et retour de force, contrôles
+Modèles GLB et décors faits main du jeu (ici voitures et décors sont procéduraux, plus simples) ; en 3D :
+rétroviseurs, reflets d'environnement réels, gerbes d'eau, fumée, dégâts visibles, nuit et heure qui change ;
+éditeur de livrées, audio, multijoueur et services en ligne, manettes, volants et retour de force, contrôles
 tactiles, site web, applications mobiles, autres dispositions du HUD, modes championnat et carrière, météo
 évolutive, éditeur de circuits, catalogue de circuits hébergés (chargeables s'ils sont présents localement). La GT3,
 la Procar et la voiture de route utilisent des données estimées.

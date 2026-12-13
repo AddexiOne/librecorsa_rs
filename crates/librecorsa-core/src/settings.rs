@@ -44,6 +44,11 @@ pub struct Settings {
     pub camera_rotates: bool,
     pub camera_zoom: f64,
     pub hud_scale: f64,
+    /// The 3D view (cockpit, T-cam and chase cameras); off: the top-down map only
+    pub view_3d: bool,
+    /// The 3D view's resolution as a share of the window's (0.5 … 1)
+    pub render_scale: f64,
+    pub shadows: bool,
 }
 
 impl Default for Settings {
@@ -77,6 +82,9 @@ impl Default for Settings {
             camera_rotates: true,
             camera_zoom: 1.0,
             hud_scale: 1.0,
+            view_3d: true,
+            render_scale: 1.0,
+            shadows: true,
         }
     }
 }
