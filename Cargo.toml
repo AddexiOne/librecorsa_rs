@@ -1,6 +1,6 @@
 [workspace]
 resolver = "2"
-members = ["crates/librecorsa-core", "crates/librecorsa-app"]
+members = ["crates/librecorsa-core", "crates/librecorsa-render3d", "crates/librecorsa-app"]
 
 [workspace.package]
 version = "0.2.0"
@@ -22,3 +22,6 @@ codegen-units = 4
 
 [profile.dev.package.librecorsa-core]
 opt-level = 3
+
+[profile.dev.package.librecorsa-render3d]
+opt-level = 2

@@ -1,0 +1,19 @@
+[package]
+name = "librecorsa-render3d"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+description = "LibreCorsa's 3D renderer: circuits, cars and the cockpit view, drawn off screen with wgpu"
+
+[dependencies]
+librecorsa-core = { path = "../librecorsa-core" }
+# The same wgpu as gpui's own renderer, with the same features, so the build holds one copy
+wgpu = { version = "31.0.1", default-features = false, features = ["std", "vulkan", "gles", "metal", "wgsl"] }
+bytemuck = { version = "1", features = ["derive"] }
+glam = { version = "0.30", features = ["bytemuck"] }
+image = { version = "0.25", default-features = false, features = ["jpeg"] }
+pollster = "0.4"
+anyhow = "1"
+
+[dev-dependencies]
+image = { version = "0.25", default-features = false, features = ["png", "jpeg"] }

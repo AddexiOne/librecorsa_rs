@@ -1059,7 +1059,7 @@ dependencies = [
  "libc",
  "option-ext",
  "redox_users",
- "windows-sys 0.61.2",
+ "windows-sys 0.101.0",
 ]
 
 [[package]]
@@ -1648,6 +1648,15 @@ dependencies = [
  "khronos_api",
  "log",
  "xml-rs",
+]
+
+[[package]]
+name = "glam"
+version = "0.30.10"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "19fc433e8437a212d1b6f1e68c7824af3aed907da60afa994e7f542d18d12aa9"
+dependencies = [
+ "bytemuck",
 ]
 
 [[package]]
@@ -2721,9 +2730,12 @@ dependencies = [
  "anyhow",
  "gpui",
  "gpui_platform",
+ "image",
  "librecorsa-core",
+ "librecorsa-render3d",
  "serde",
  "serde_json",
+ "smallvec",
 ]
 
 [[package]]
@@ -2732,6 +2744,19 @@ version = "0.2.0"
 dependencies = [
  "serde",
  "serde_json",
+]
+
+[[package]]
+name = "librecorsa-render3d"
+version = "0.2.0"
+dependencies = [
+ "anyhow",
+ "bytemuck",
+ "glam",
+ "image",
+ "librecorsa-core",
+ "pollster",
+ "wgpu",
 ]
 
 [[package]]
