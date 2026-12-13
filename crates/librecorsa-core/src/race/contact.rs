@@ -47,8 +47,8 @@ pub fn resolve(cars: &mut [Competitor], track: &Track) {
             let inv_i = 1.0 / mi;
             let inv_j = 1.0 / mj;
             let share_i = inv_i / (inv_i + inv_j);
-            cars[i].vehicle.pos = cars[i].vehicle.pos - nrm * (depth * share_i);
-            cars[j].vehicle.pos = cars[j].vehicle.pos + nrm * (depth * (1.0 - share_i));
+            cars[i].vehicle.pos -= nrm * (depth * share_i);
+            cars[j].vehicle.pos += nrm * (depth * (1.0 - share_i));
             let vi = cars[i].vehicle.velocity();
             let vj = cars[j].vehicle.velocity();
             let rel = vj - vi;

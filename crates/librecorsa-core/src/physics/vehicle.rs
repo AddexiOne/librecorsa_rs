@@ -981,7 +981,7 @@ impl Vehicle {
         }
         self.heading = wrap_angle(self.heading + self.yaw_rate * h);
         let f = self.forward();
-        self.pos = self.pos + (f * self.vx + f.right() * self.vy) * h;
+        self.pos += (f * self.vx + f.right() * self.vy) * h;
 
         // ---- Vertical model ----
         self.vertical(h, sum_fx, fy_axle, ax, ay);
@@ -1220,7 +1220,7 @@ impl Vehicle {
             return;
         }
         let n = tp.right * side; // outward normal
-        self.pos = self.pos - n * worst;
+        self.pos -= n * worst;
         let v = self.velocity();
         let vn = v.dot(n);
         if vn > 0.0 {

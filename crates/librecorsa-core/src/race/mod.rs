@@ -428,16 +428,12 @@ impl Session {
                 player_inputs
             } else if let Some(ai) = c.ai.as_mut() {
                 let nb: &[Neighbour] = if refresh { &neighbours[i] } else { &[] };
-                if refresh || i % 1 == 0 {
-                    let mut x = ai.drive(&c.vehicle, &track, nb, dt);
-                    if !refresh {
-                        // Racecraft offsets persist; neighbours only refresh at 100 Hz
-                        x.overtake = c.inputs.overtake;
-                    }
-                    x
-                } else {
-                    c.inputs
+                let mut x = ai.drive(&c.vehicle, &track, nb, dt);
+                if !refresh {
+                    // Racecraft offsets persist; neighbours only refresh at 100 Hz
+                    x.overtake = c.inputs.overtake;
                 }
+                x
             } else {
                 Inputs::default()
             };
@@ -483,7 +479,7 @@ impl Session {
             self.replay.push(self.time, frame);
         }
         // Ghost trace for the player's lap
-        if self.step_count % 25 == 0 {
+        if self.step_count.is_multiple_of(25) {
             let p = &self.cars[self.player];
             self.ghost_building.push((self.time - p.lap_start, p.vehicle.pos, p.vehicle.heading));
         }
@@ -579,7 +575,7 @@ impl Session {
                     c.lap_valid = false;
                     if kind == SessionKind::Race && racing {
                         c.warnings += 1;
-                        if c.warnings % 4 == 0 {
+                        if c.warnings.is_multiple_of(4) {
                             c.penalty_s += 5.0;
                             events.push((EventKind::Penalty, format!("{}: track limits, +5 s", c.code)));
                         } else if c.is_player {
@@ -622,30 +618,29 @@ impl Session {
                 if crossed_line {
                     let lap_time = now - c.lap_start;
                     let counts = c.distance > track.length * 0.5 || kind != SessionKind::Race;
-                    if counts && (c.laps > 0 || kind != SessionKind::Race) && lap_time > 5.0 {
-                        if kind == SessionKind::Race || c.history.len() as f64 >= 0.0 {
-                            let mut sectors = std::mem::take(&mut c.current_sectors);
-                            let used: f64 = sectors.iter().sum();
-                            sectors.push(lap_time - used);
-                            let first_timed = kind != SessionKind::Race && c.lap_start <= 0.0 && c.history.is_empty() && c.laps == 0 && now < 30.0 && c.distance < track.length * 0.6;
-                            let valid = c.lap_valid && !first_timed;
-                            c.history.push(LapRecord { time: lap_time, sectors: sectors.clone(), valid, compound: c.vehicle.setup.compound });
-                            c.last_lap = Some(lap_time);
-                            if valid {
-                                for (k, st) in sectors.iter().enumerate() {
-                                    if k < c.best_sectors.len() && c.best_sectors[k].map(|b| *st < b).unwrap_or(true) {
-                                        c.best_sectors[k] = Some(*st);
-                                    }
+                    // The run from the grid to the line is not a lap (`counts`); the standing-start lap is
+                    if counts && lap_time > 5.0 {
+                        let mut sectors = std::mem::take(&mut c.current_sectors);
+                        let used: f64 = sectors.iter().sum();
+                        sectors.push(lap_time - used);
+                        let first_timed = kind != SessionKind::Race && c.lap_start <= 0.0 && c.history.is_empty() && c.laps == 0 && now < 30.0 && c.distance < track.length * 0.6;
+                        let valid = c.lap_valid && !first_timed;
+                        c.history.push(LapRecord { time: lap_time, sectors: sectors.clone(), valid, compound: c.vehicle.setup.compound });
+                        c.last_lap = Some(lap_time);
+                        if valid {
+                            for (k, st) in sectors.iter().enumerate() {
+                                if k < c.best_sectors.len() && c.best_sectors[k].map(|b| *st < b).unwrap_or(true) {
+                                    c.best_sectors[k] = Some(*st);
                                 }
-                                if c.best_lap.map(|b| lap_time < b).unwrap_or(true) {
-                                    c.best_lap = Some(lap_time);
-                                    c.best_cp = c.lap_cp.clone();
-                                    if c.is_player {
-                                        new_best_trace = true;
-                                    }
-                                }
-                                fastest = Some(lap_time);
                             }
+                            if c.best_lap.map(|b| lap_time < b).unwrap_or(true) {
+                                c.best_lap = Some(lap_time);
+                                c.best_cp = c.lap_cp.clone();
+                                if c.is_player {
+                                    new_best_trace = true;
+                                }
+                            }
+                            fastest = Some(lap_time);
                         }
                     }
                     if kind == SessionKind::Race {
@@ -760,7 +755,7 @@ impl Session {
         for (pos, &i) in order.iter().enumerate() {
             let old = self.cars[i].position;
             self.cars[i].position = pos + 1;
-            if kind == SessionKind::Race && self.lights_out() && old > pos + 1 && self.cars[i].is_player && self.step_count % 1 == 0 && old - (pos + 1) == 1 {
+            if kind == SessionKind::Race && self.lights_out() && old > pos + 1 && self.cars[i].is_player && old - (pos + 1) == 1 {
                 let passed = order.get(pos + 1).map(|&j| self.cars[j].code.clone()).unwrap_or_default();
                 if !passed.is_empty() && self.race_time > 3.0 {
                     let text = format!("P{} · passed {}", pos + 1, passed);

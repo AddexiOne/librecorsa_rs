@@ -16,6 +16,9 @@
 //!   results (`src/lib/sim/race-session.ts`, `lap-recorder.ts`, `track-limits.ts`, `race-start.ts`).
 //! - [`settings`], [`replay`], [`units`]: persisted player settings, the replay ring buffer and display formats.
 
+// Physics loops index several parallel arrays (wheels, axles, grid slots) by the same counter
+#![allow(clippy::needless_range_loop, clippy::too_many_arguments)]
+
 pub mod ai;
 pub mod lut;
 pub mod math;
