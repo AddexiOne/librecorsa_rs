@@ -185,6 +185,8 @@ pub struct Vehicle {
     pub odometer: f64,
     pub time: f64,
 
+    /// Test ground: every wheel on clean road, no barriers (skidpad and straight-line tests)
+    pub open_ground: bool,
     inputs: Inputs,
     prev_steer_target: f64,
 }
@@ -305,6 +307,7 @@ impl Vehicle {
             damage: 0.0,
             odometer: 0.0,
             time: 0.0,
+            open_ground: false,
             inputs: Inputs::default(),
             prev_steer_target: 0.0,
         };
@@ -361,6 +364,19 @@ impl Vehicle {
         self.engine_omega = self.spec.engine.idle_rpm * RPM2RADS;
         self.clutch_locked = false;
         self.launch_timer = 0.0;
+    }
+
+    /// Puts a stuck car back on the racing line a little behind where it left the road, at walking pace
+    pub fn reset_to_track(&mut self, track: &Track, s: f64) {
+        let back = s - 20.0;
+        let lateral = track.point_at(back).racing_line;
+        let gear = self.gear.max(1);
+        self.place(track, back, lateral);
+        self.gear = gear.min(2);
+        self.vx = 8.0;
+        for w in self.wheels.iter_mut() {
+            w.omega = self.vx / w.radius;
+        }
     }
 
     pub fn speed(&self) -> f64 {
@@ -497,7 +513,9 @@ impl Vehicle {
         self.update_thermal(dt);
         self.fuel_kg = (self.fuel_kg - self.spec.engine.fuel_flow_kg_s * throttle * (self.rpm() / self.spec.engine.limiter_rpm).min(1.0) * dt).max(0.0);
         self.odometer += speed * dt;
-        self.collide_walls(track);
+        if !self.open_ground {
+            self.collide_walls(track);
+        }
         self.shift_refused = (self.shift_refused - dt).max(0.0);
         self.wall_impact = (self.wall_impact - dt * 4.0).max(0.0);
     }
@@ -520,7 +538,7 @@ impl Vehicle {
             let d = f * w.px + r * w.py;
             let s_w = proj.s + d.dot(tp.tangent);
             let lat = proj.lateral + d.dot(tp.right);
-            let surf = track.surface_at(s_w, lat);
+            let surf = if self.open_ground { Surface::Road } else { track.surface_at(s_w, lat) };
             w.surface = surf;
             w.surface_grip = surf.grip(&track.surfaces) * tp.grip;
             // Road profile: kerb ripples, rough grass and gravel
@@ -612,6 +630,16 @@ impl Vehicle {
             if self.shift_timer <= 0.0 {
                 if let Some(g) = self.pending_gear.take() {
                     self.gear = g;
+                    // Seamless shift with throttle blip / ignition cut: the engine meets the new gear's speed
+                    let r = total_ratio(&self.spec, g);
+                    if r != 0.0 && self.vx.abs() > 3.0 {
+                        let target = (self.driven_wheel_omega() * r).abs();
+                        let idle = self.spec.engine.idle_rpm * RPM2RADS;
+                        if target > idle {
+                            self.engine_omega = target.min(self.spec.engine.max_rpm * RPM2RADS);
+                            self.clutch_locked = true;
+                        }
+                    }
                 }
             }
             return;
@@ -747,6 +775,13 @@ impl Vehicle {
                     let mut t = (ers.kinetic_torque.eval(self.rpm()) * frac).min(ers.max_power_w / omega);
                     if brake <= 0.02 && ratio.abs() > 0.0 {
                         t = t.min(ers.coast_harvest_max_axle_nm / ratio.abs());
+                    } else if ratio.abs() > 0.0 {
+                        // Brake-by-wire: the harvest is part of the rear brake torque the pedal asks for, never more
+                        let bk = &self.spec.brakes;
+                        let rear_share = 1.0 - clamp(self.setup.brake_bias + bk.migration * brake - bk.migration * 0.5, 0.3, 0.85);
+                        let abs = 0.5 * (self.wheels[2].abs_factor + self.wheels[3].abs_factor);
+                        let rear_demand = 2.0 * brake * bk.max_torque_nm * self.setup.brake_pressure * rear_share * abs;
+                        t = t.min(rear_demand / ratio.abs());
                     }
                     self.ers_torque = -t;
                     self.ers_power_w = -t * omega;

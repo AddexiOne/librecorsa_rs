@@ -643,8 +643,9 @@ pub fn road() -> CarSpec {
     let mass = 1250.0;
     let fz0f = mass * 9.81 * 0.64 / 2.0;
     let fz0r = mass * 9.81 * 0.36 / 2.0;
-    let front_t = SimpleTyre { width: 0.185, radius: 0.288, fz0: fz0f, dy: 1.02, dx: 1.0, ls_y: 0.86, ls_x: 0.88, angle: 13.2, peak_sr: 0.14, falloff: 0.86, ref_psi: 33.0, tcurve: ROAD_TCURVE, wear: 6e-9, rate: 200_000.0, inertia: 0.9, relax: 0.3 };
-    let rear_t = SimpleTyre { fz0: fz0r, ..front_t };
+    // μ = 1.2557 − 0.05 per kN lateral, 1.1967 − 0.048 per kN longitudinal [spec, as linear load curves]
+    let front_t = SimpleTyre { width: 0.185, radius: 0.288, fz0: fz0f, dy: 1.2557 - 0.05 * fz0f / 1000.0, dx: 1.1967 - 0.048 * fz0f / 1000.0, ls_y: 0.81, ls_x: 0.83, angle: 13.2, peak_sr: 0.14, falloff: 0.86, ref_psi: 33.0, tcurve: ROAD_TCURVE, wear: 6e-9, rate: 200_000.0, inertia: 0.9, relax: 0.3 };
+    let rear_t = SimpleTyre { fz0: fz0r, dy: 1.2557 - 0.05 * fz0r / 1000.0, dx: 1.1967 - 0.048 * fz0r / 1000.0, ls_y: 0.9, ls_x: 0.91, ..front_t };
     let f = simple_tyre("Street front", &front_t);
     let r = simple_tyre("Street rear", &rear_t);
     CarSpec {
